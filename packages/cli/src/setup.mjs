@@ -20,7 +20,7 @@ export const SETTING_KEYS = Object.freeze([
   'TWILIO_FROM_NUMBER', 'SMITLINE_ACCEPT_INBOUND', 'SMITLINE_ALLOWED_CALLING_CODES',
   'SMITLINE_PUBLIC_URL', 'SMITLINE_NOTIFY_WEBHOOK', 'SMITLINE_RECORD_CALLS', 'SMITLINE_STREAM_REALTIME', 'SMITLINE_AUDIO_TRACE',
   'SMITLINE_MEETING_INTRO', 'SMITLINE_PHONE_WEB_SEARCH', 'SMITLINE_MEETING_WEB_SEARCH',
-  'SMITLINE_PHONE_BACKEND_MODEL', 'SMITLINE_MEETING_BACKEND_MODEL', 'SMITLINE_CONNECTOR_URL',
+  'SMITLINE_LIVE_MODEL', 'SMITLINE_PHONE_BACKEND_MODEL', 'SMITLINE_MEETING_BACKEND_MODEL', 'SMITLINE_CONNECTOR_URL',
   'SMITLINE_EXTRA_VOICES', 'SMITLINE_MAX_INBOUND', 'SMITLINE_PHONE_PROVIDER',
   'SIGNALWIRE_SPACE', 'SIGNALWIRE_PROJECT_ID', 'SIGNALWIRE_FROM_NUMBER',
   'SMITLINE_PHONE_AUDIO', 'SMITLINE_SIP_TRUNK_URL', 'SMITLINE_SIP_USERNAME', 'OPENAI_PROJECT_ID',
@@ -30,6 +30,8 @@ export const SETTING_KEYS = Object.freeze([
 ]);
 export const PHONE_AUDIO_MODES = Object.freeze(['relay', 'sip', 'sip-webhook']);
 export const CONNECTOR_PASSPHRASE_MIN = 12;
+// The first is the default. Kept the same as voice_core.LIVE_MODELS.
+export const GPT_LIVE_MODELS = Object.freeze(['gpt-live-1', 'gpt-live-1.1']);
 export const GPT_LIVE_VOICES = Object.freeze([
   'marin', 'vesper', 'quartz', 'ripple', 'willow', 'stone', 'gleam', 'meridian', 'bossa',
   'tempo', 'beacon', 'delta', 'cinder', 'nuri', 'juni', 'flitz', 'brise', 'sillage', 'nira',
@@ -155,6 +157,9 @@ export function validateSetting(key, value, { env = process.env } = {}) {
   if (['SMITLINE_VOICE', 'SMITLINE_MEETING_VOICE'].includes(key) && !availableVoices(env).includes(text)) {
     throw new Error(`${key} must be one of: ${availableVoices(env).join(', ')}`);
   }
+  if (key === 'SMITLINE_LIVE_MODEL' && !GPT_LIVE_MODELS.includes(text)) {
+    throw new Error(`SMITLINE_LIVE_MODEL must be one of: ${GPT_LIVE_MODELS.join(', ')}`);
+  }
   if (key === 'SMITLINE_EXTRA_VOICES') {
     const names = text.split(',').map((name) => name.trim()).filter(Boolean);
     if (names.some((name) => !VOICE_NAME.test(name))) throw new Error('SMITLINE_EXTRA_VOICES must be voice names separated by commas');
@@ -246,16 +251,16 @@ function portOpen(port, host = '127.0.0.1') {
   });
 }
 
-async function verifyOpenAi(key, fetchImpl) {
+async function verifyOpenAi(key, fetchImpl, model) {
   try {
-    const response = await fetchImpl('https://api.openai.com/v1/models/gpt-live-1', {
+    const response = await fetchImpl(`https://api.openai.com/v1/models/${model}`, {
       headers: { Authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 200) return { ok: true, detail: 'key works and has GPT-Live access' };
     if (response.status === 401) return { ok: false, detail: 'OpenAI rejected the key', fix: 'smitline setup secrets' };
     if (response.status === 404 || response.status === 403) {
-      return { ok: false, detail: 'the key cannot use gpt-live-1; GPT-Live needs a paid API tier', fix: 'Add billing at platform.openai.com, then rerun smitline setup status' };
+      return { ok: false, detail: `the key cannot use ${model}; GPT-Live needs a paid API tier`, fix: 'Add billing at platform.openai.com, then rerun smitline setup status' };
     }
     return { ok: false, detail: `OpenAI answered ${response.status}` };
   } catch {
@@ -410,7 +415,16 @@ export async function setupStatus({
   }
 
   let openai = { ok: present(env.OPENAI_API_KEY) };
-  if (openai.ok && verify) openai = await verifyOpenAi(env.OPENAI_API_KEY, fetchImpl);
+  const liveModel = String(env.SMITLINE_LIVE_MODEL || '').trim() || GPT_LIVE_MODELS[0];
+  if (openai.ok && !GPT_LIVE_MODELS.includes(liveModel)) {
+    openai = {
+      ok: false,
+      detail: `SMITLINE_LIVE_MODEL must be one of: ${GPT_LIVE_MODELS.join(', ')}`,
+      fix: `smitline setup set SMITLINE_LIVE_MODEL ${GPT_LIVE_MODELS[0]}`,
+    };
+  } else if (openai.ok && verify) {
+    openai = await verifyOpenAi(env.OPENAI_API_KEY, fetchImpl, liveModel);
+  }
   checks.push(check('openai_key', 'OpenAI API key with GPT-Live access', openai.ok, {
     detail: openai.detail || (present(env.OPENAI_API_KEY) ? 'saved' : 'missing'),
     ask: 'Please enter your OpenAI API key on the setup page I opened in your browser. Do not paste it into this chat.',

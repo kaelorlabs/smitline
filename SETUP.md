@@ -93,7 +93,7 @@ This starts a page on `127.0.0.1`, port 8096 (another free port if that one is b
 
 The page works only on this computer and stays available for an hour; run the command again for a new one.
 
-When the user says they are done, run the status again. GPT-Live needs an OpenAI account with billing on a paid API tier; if the status says the key cannot use `gpt-live-1`, tell the user to add billing at platform.openai.com.
+When the user says they are done, run the status again. GPT-Live needs an OpenAI account with billing on a paid API tier; if the status says the key cannot use `gpt-live-1` (or the model in `SMITLINE_LIVE_MODEL`), tell the user to add billing at platform.openai.com.
 
 ### Phone calls: SignalWire (free trial or paid) or Twilio (paid)
 

@@ -19,8 +19,8 @@ from startup_input import clip_tokens, context_text, handoff_from_state, handoff
 from runtime_config import RuntimeConfig, meeting_state_from_environ, resolve_meeting_url
 from transcript_assembler import TranscriptAssembler
 from listening import AudioTap
-from voice_core import (append_event, backend_usage_from, function_call_from, function_output_events,
-                        gender_instructions)
+from voice_core import (LIVE_MODEL, append_event, backend_usage_from, function_call_from,
+                        function_output_events, gender_instructions)
 import call_requests
 from meeting_control import ArchiveDoor, MeetingControl, add_routes, archive_grace, health_route
 from meeting_connection import joined_meeting
@@ -49,7 +49,7 @@ from joinly.providers.browser.camera_feed import CameraFeed
 from visual_presence import Presence, apply_platform_camera, presence_public_fields
 from voice_activity import VoiceActivity
 
-state = {'stage': 'starting', 'model': 'gpt-live-1', 'input_bytes': 0, 'output_bytes': 0,
+state = {'stage': 'starting', 'model': LIVE_MODEL, 'input_bytes': 0, 'output_bytes': 0,
          'muted': True, 'listening': False, 'admissionState': 'pending', 'authenticationState': 'guest', 'microphoneState': 'muted', 'captions': [], 'usage_seconds': 0, 'finalized': False,
          'backend_status': 'idle', 'backend_tokens': {'input': 0, 'cached': 0, 'output': 0, 'webSearches': 0}}
 state.update(cameraEnabled=True, cameraState='starting', visualState='joining')
@@ -199,7 +199,7 @@ def meeting_delegation_config(runtime, meeting_state=None):
 
 def build_session_config(runtime, meeting_state=None):
     meeting_state = meeting_state or {}
-    config = {'model': 'gpt-live-1', 'store': False,
+    config = {'model': runtime.live_model, 'store': False,
               'audio': {'format': {'type': 'audio/pcm', 'rate': 24000}},
               'instructions': meeting_voice.policy(runtime.participant_name),
               'delegation': meeting_delegation_config(runtime, meeting_state)}
@@ -734,6 +734,7 @@ async def main():
     state['cameraEnabled'] = runtime.camera_enabled
     state['cameraState'] = 'off' if not runtime.camera_enabled else 'starting'
     state['visualState'] = 'joining'
+    state['model'] = runtime.live_model
     state['backend'] = {'type': 'responses', 'model': runtime.backend_model,
                         'web_search': runtime.web_search}
     control = MeetingControl(os.environ.get('SMITLINE_CONTROL_TOKEN'), state,
@@ -885,7 +886,7 @@ def close_record(runtime):
     if not record:
         archive_door.close(None)
         return
-    usage = {'usageSeconds': state.get('usage_seconds', 0)}
+    usage = {'usageSeconds': state.get('usage_seconds', 0), 'voiceModel': runtime.live_model}
     tokens = state.get('backend_tokens') or {}
     if any(tokens.values()):
         usage['backendTokens'] = dict(tokens)

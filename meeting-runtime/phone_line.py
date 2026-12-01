@@ -41,7 +41,7 @@ from listening import AudioTap
 from live_sip import LiveSideband, LiveSipClient, LiveSipError, openai_sip_uri, sip_session
 from twilio_client import client_for, dial_twiml, sip_dial_twiml, stream_twiml
 from voice_core import (
-    PCMU8, LiveSession, backend_usage_from, function_call_from, session_config,
+    PCMU8, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
 )
 
 
@@ -520,6 +520,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self.phone_seconds = None
         self.backend_tokens = {'input': 0, 'cached': 0, 'output': 0, 'webSearches': 0}
         self.backend_model = None
+        # One model for the whole call, also when the voice starts again after a hold.
+        self.voice_model = live_model(line.environ())
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
         self.greet_name = None  # the person's name for the hello, when the profile or brief knows it
         self._agent_said = ''  # everything the agent has said
@@ -619,6 +621,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
                 web_search=env.get('SMITLINE_PHONE_WEB_SEARCH') == '1', inbound=self.inbound,
                 background=backend_background(profile, contact, session, owner), hold=hold),
             seed_input=seed,
+            model=self.voice_model,
         )
 
     # Bookkeeping ---------------------------------------------------------
@@ -1880,6 +1883,7 @@ class PhoneLine:
     def ready(self, hooks, owner, brief):
         hooks.credentials(owner, 'openai')
         hooks.credentials(owner, 'twilio')
+        check_live_model(self.environ())
         mode = hooks.credentials(owner, 'sip')['mode']
         if brief.record and mode != 'relay':
             raise CallRefused('recording_unavailable', 'Recording a call needs '
@@ -2246,7 +2250,7 @@ class PhoneLine:
 
     @staticmethod
     def _usage(session):
-        usage = {'voiceSeconds': int(session.voice_seconds())}
+        usage = {'voiceSeconds': int(session.voice_seconds()), 'voiceModel': session.voice_model}
         if session.phone_seconds is not None:
             usage['phoneSeconds'] = session.phone_seconds
         if session.holdbook.times:
@@ -2346,6 +2350,14 @@ def longest_call_seconds(brief):
     """The longest a phone call can last: its talk (maxMinutes), its time on hold
     (maxHoldMinutes) and the owner talking with them (phone_owner.OWNER_MAX_MINUTES)."""
     return (brief.max_minutes + brief.hold_minutes + OWNER_MAX_MINUTES) * 60
+
+
+def check_live_model(env):
+    """Refuse a call before it is placed when SMITLINE_LIVE_MODEL names no known model."""
+    try:
+        live_model(env)
+    except ValueError as error:
+        raise CallRefused('not_configured', str(error), status=503) from error
 
 
 def owner_settings(ctx, fallback):

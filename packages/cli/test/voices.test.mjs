@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { GPT_LIVE_VOICES, readEnv, validateSetting } from '../src/setup.mjs';
+import { GPT_LIVE_MODELS, GPT_LIVE_VOICES, readEnv, validateSetting } from '../src/setup.mjs';
 
 const cli = fileURLToPath(new URL('../src/smitline.mjs', import.meta.url));
 
@@ -34,6 +34,16 @@ test('the CLI offers the same voices as the runtime, OpenAI\'s language voices a
   for (const voice of ['nuri', 'juni', 'flitz', 'brise', 'sillage', 'nira', 'harema', 'shida', 'noeul']) {
     assert.equal(validateSetting('SMITLINE_VOICE', voice), voice);
   }
+});
+
+test('the CLI offers the same live models as the runtime, its default first', async () => {
+  const runtime = await fs.readFile(new URL('../../../meeting-runtime/voice_core.py', import.meta.url), 'utf8');
+  const standard = runtime.match(/^LIVE_MODEL = '([^']+)'/m)[1];
+  const others = runtime.match(/^LIVE_MODELS = \(LIVE_MODEL, ([^)]*)\)/m)[1].match(/'[^']+'/g)
+    .map((name) => name.slice(1, -1));
+  assert.deepEqual(GPT_LIVE_MODELS, [standard, ...others]);
+  assert.equal(validateSetting('SMITLINE_LIVE_MODEL', 'gpt-live-1.1'), 'gpt-live-1.1');
+  assert.throws(() => validateSetting('SMITLINE_LIVE_MODEL', 'gpt-live-2'), /must be one of: gpt-live-1, gpt-live-1\.1/);
 });
 
 test('setup voice --meeting sets the meeting voice, and --meeting default goes back to the phone one', async (t) => {

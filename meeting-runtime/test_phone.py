@@ -863,6 +863,26 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         ws.push({'event': 'stop'})
         await asyncio.wait_for(task, 3)
 
+    async def test_a_call_keeps_the_live_model_it_started_with(self):
+        self.h.env['SMITLINE_LIVE_MODEL'] = 'gpt-live-1.1'
+        record, session = await self.h.dial()
+        ws, live, task = await self.h.connect(record, session)
+        self.assertEqual(live.config['model'], 'gpt-live-1.1')
+        # A voice started again after a hold is configured again: same call, same model.
+        self.h.env['SMITLINE_LIVE_MODEL'] = 'gpt-live-1'
+        self.assertEqual(session.config(resume_note='They are back.')['model'], 'gpt-live-1.1')
+        self.assertEqual(self.h.line._usage(session)['voiceModel'], 'gpt-live-1.1')
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 3)
+
+    async def test_an_unknown_live_model_refuses_the_call_before_it_rings(self):
+        self.h.env['SMITLINE_LIVE_MODEL'] = 'gpt-live-2'
+        with self.assertRaises(CallError) as caught:
+            await self.h.service.create(brief())
+        self.assertEqual((caught.exception.status, caught.exception.code), (503, 'not_configured'))
+        self.assertIn('SMITLINE_LIVE_MODEL must be one of', str(caught.exception))
+        self.assertEqual(self.h.twilio.created, [])
+
     async def test_voicemail_and_transfer(self):
         record, session = await self.h.dial()
         ws, live, task = await self.h.connect(record, session)

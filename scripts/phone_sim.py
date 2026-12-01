@@ -16,7 +16,11 @@ GPT-Live never hears), and how long until Smitline's voice was heard on the line
 
     cd meeting-runtime
     OPENAI_API_KEY=... ~/.venvs/colleague/bin/python -u ../scripts/phone_sim.py --out DIR \\
-        [--detector firered|silero] [--speech-cache DIR] [scenario ...]
+        [--live-model gpt-live-1|gpt-live-1.1] [--detector firered|silero] \\
+        [--speech-cache DIR] [scenario ...]
+
+--live-model changes Smitline's voice only: the people are always played by gpt-live-1, so
+runs with different models can be compared.
 
 Scenarios: hold-timeout, menu-hold-rep, voice-bot, connect-owner, long-hold-repeats (default: all,
 about 25 minutes and $1-2 of OpenAI usage). Each writes OUT/<scenario>/: stereo.wav (left: the
@@ -66,7 +70,9 @@ from phone_gateway import create_gateway_app  # noqa: E402
 from phone_keys import COLUMNS, LAYOUT, ROWS  # noqa: E402
 from phone_line import PhoneLine  # noqa: E402
 from twilio_client import compute_signature  # noqa: E402
-from voice_core import PCMU8, LiveSession, function_call_from, session_config  # noqa: E402
+from voice_core import (  # noqa: E402
+    LIVE_MODEL, LIVE_MODELS, PCMU8, LiveSession, function_call_from, session_config,
+)
 
 FRAME = 160  # 20 ms of 8 kHz mu-law
 SILENCE = b'\xff' * FRAME
@@ -987,8 +993,9 @@ def listener_check(env):
 
 
 class Sim:
-    def __init__(self, key, out, port, *, detector=None, speech_cache=None):
+    def __init__(self, key, out, port, *, detector=None, speech_cache=None, model=None):
         self.key = key
+        self.model = model
         self.out = Path(out)
         self.port = port
         self.detector = detector
@@ -1005,6 +1012,8 @@ class Sim:
                     'SMITLINE_OWNER_NAME': OWNER_NAME, 'SMITLINE_OWNER_PHONE': OWNER_PHONE,
                     # The audio timing of each call, kept as audio-trace.jsonl in its folder.
                     'SMITLINE_AUDIO_TRACE': '1'}
+        if self.model:
+            self.env['SMITLINE_LIVE_MODEL'] = self.model
         if self.detector:
             # The environ PhoneLine gives HoldListener.create (phone_hold.HoldMixin._hold_listener).
             self.env['SMITLINE_HOLD_DETECTOR'] = self.detector
@@ -1787,12 +1796,13 @@ def scenario_summary(scenario):
     return lines + ['```', '']
 
 
-def summary(scenarios, out, *, detector=None, listener=None):
+def summary(scenarios, out, *, detector=None, listener=None, model=None):
     """OUT/summary.md for the scenarios of this run, and each scenario's own part in its folder
     (OUT/<scenario>/summary.md), which a later run of other scenarios into OUT leaves alone."""
     loaded, why = listener or (None, None)
     head = ['# Hold for Me: simulated calls', '',
-            f'Run {datetime.now().strftime("%Y-%m-%d %H:%M")}; detector asked for: '
+            f'Run {datetime.now().strftime("%Y-%m-%d %H:%M")}; Smitline\'s voice: '
+            f'{model or LIVE_MODEL}; detector asked for: '
             f'{detector or "firered (the line default)"}; the hold listener '
             + (f'loads here ({loaded}).' if loaded else f'does not load here ({why}): calls on hold '
                'keep the voice on.'),
@@ -1820,6 +1830,9 @@ def parse_args(argv=None):
                         help=f'any of {", ".join(SCENARIOS)} (default: all)')
     parser.add_argument('--out', default='phone-sim', help='where the results go (default: phone-sim)')
     parser.add_argument('--port', type=int, default=0, help='the gateway port (default: a free one)')
+    parser.add_argument('--live-model', choices=LIVE_MODELS,
+                        help='the GPT-Live model of Smitline\'s voice, as SMITLINE_LIVE_MODEL '
+                             f'(default: {LIVE_MODEL})')
     parser.add_argument('--detector', choices=hold_listener.DETECTORS,
                         help='the hold listener\'s speech detector, as SMITLINE_HOLD_DETECTOR in '
                              'the line\'s environment (default: unset, which is firered)')
@@ -1848,7 +1861,7 @@ async def main(argv=None):
               'voice on.', flush=True)
     done = []
     async with Sim(key, args.out, args.port, detector=args.detector,
-                   speech_cache=args.speech_cache) as sim:
+                   speech_cache=args.speech_cache, model=args.live_model) as sim:
         for name in args.scenarios:
             scenario = SCENARIOS[name]()
             print(f'\n=== {name}: {scenario.about}', flush=True)
@@ -1858,10 +1871,12 @@ async def main(argv=None):
                 scenario.errors.append(repr(error))
                 scenario.log(f'the scenario failed: {error!r}')
             done.append(scenario)
-            summary(done, args.out, detector=args.detector, listener=listener)
+            summary(done, args.out, detector=args.detector, listener=listener,
+                    model=args.live_model)
         if sim.speech.made_seconds:
             print(f'\nText to speech made {sim.speech.made_seconds:.0f} s of new prompts.', flush=True)
-    for line in summary(done, args.out, detector=args.detector, listener=listener):
+    for line in summary(done, args.out, detector=args.detector, listener=listener,
+                        model=args.live_model):
         if line.startswith(('## ', '- PASS', '- CHECK', '- Outcome', '- Line', '- OpenAI')):
             print(line)
 

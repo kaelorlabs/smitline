@@ -180,6 +180,14 @@ class DialInVoiceTests(unittest.TestCase):
                                      environ=settings)
         return dial_in.voice_config(parsed, settings)['audio']['output']['voice']
 
+    def test_a_dial_in_uses_the_calls_live_model(self):
+        from test_dial_in import ZOOM_INVITE, ZOOM_LINK, meeting_brief
+        parsed = CallBrief.from_dict(meeting_brief(to=ZOOM_LINK, dialIn={'invite': ZOOM_INVITE}),
+                                     environ={})
+        self.assertEqual(dial_in.voice_config(parsed, {})['model'], 'gpt-live-1')
+        self.assertEqual(dial_in.voice_config(parsed, {}, model='gpt-live-1.1')['model'],
+                         'gpt-live-1.1')
+
     def test_the_briefs_voice_then_the_meeting_voice_then_the_phone_voice(self):
         self.assertEqual(self.voice(BOTH, voice='vesper'), 'vesper')
         self.assertEqual(self.voice(BOTH), 'cinder')

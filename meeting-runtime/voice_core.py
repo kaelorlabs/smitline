@@ -14,6 +14,8 @@ from startup_input import clip_tokens
 
 LIVE_URL = 'wss://api.openai.com/v1/live/sessions'
 LIVE_MODEL = 'gpt-live-1'
+# What SMITLINE_LIVE_MODEL may name: models on the same Live API.
+LIVE_MODELS = (LIVE_MODEL, 'gpt-live-1.1')
 PCM24 = {'type': 'audio/pcm', 'rate': 24000}
 PCMU8 = {'type': 'audio/pcmu', 'rate': 8000}
 DEFAULT_VOICE = 'marin'
@@ -54,6 +56,14 @@ class LiveSessionError(RuntimeError):
         self.code = code
 
 
+def live_model(env):
+    """SMITLINE_LIVE_MODEL, else the default. Any other name is refused, never replaced."""
+    name = str((env or {}).get('SMITLINE_LIVE_MODEL') or '').strip()
+    if name and name not in LIVE_MODELS:
+        raise ValueError('SMITLINE_LIVE_MODEL must be one of: ' + ', '.join(LIVE_MODELS))
+    return name or LIVE_MODEL
+
+
 def append_event(kind, content, delegation_id=None):
     """Context appends take plain text up to 500 tokens and a delegation id or null."""
     if kind not in APPEND_KINDS:
@@ -84,9 +94,9 @@ def gender_instructions(voice):
 
 
 def session_config(*, instructions, audio_format=PCM24, voice=None, delegation=None,
-                   seed_input=None):
+                   seed_input=None, model=LIVE_MODEL):
     config = {
-        'model': LIVE_MODEL,
+        'model': model,
         'store': False,
         'instructions': instructions + gender_instructions(voice),
         'audio': {'format': dict(audio_format)},

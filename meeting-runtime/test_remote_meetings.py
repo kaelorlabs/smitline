@@ -773,9 +773,11 @@ class BridgeCloseTests(unittest.TestCase):
         with mock.patch.object(bridge, 'record', record), \
                 mock.patch.object(bridge, 'archive_door', door), \
                 mock.patch.object(bridge, 'state', state):
-            bridge.close_record(SimpleNamespace(backend_model='gpt-live'))
-            bridge.close_record(SimpleNamespace(backend_model='gpt-live'))
+            bridge.close_record(SimpleNamespace(backend_model='gpt-live', live_model='gpt-live-1.1'))
+            bridge.close_record(SimpleNamespace(backend_model='gpt-live', live_model='gpt-live-1.1'))
         record.close.assert_called_once()
+        # The daemon prices the meeting by this (meeting_finalizer.meeting_voice_model).
+        self.assertEqual(record.close.call_args.kwargs['usage']['voiceModel'], 'gpt-live-1.1')
         self.assertEqual((door.closed, door.directory), (True, record.directory))
         self.assertEqual(state['archive'], {'closed': True, 'handoffStatus': 'local'})
 
@@ -784,7 +786,7 @@ class BridgeCloseTests(unittest.TestCase):
         door = ArchiveDoor()
         with mock.patch.object(bridge, 'record', None), \
                 mock.patch.object(bridge, 'archive_door', door):
-            bridge.close_record(SimpleNamespace(backend_model='gpt-live'))
+            bridge.close_record(SimpleNamespace(backend_model='gpt-live', live_model='gpt-live-1.1'))
         self.assertEqual((door.closed, door.directory), (True, None))
 
 

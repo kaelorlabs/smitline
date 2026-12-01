@@ -301,6 +301,18 @@ test('status reports what to ask the user, and verifies keys when present', asyn
   assert.equal(twilioTrial.phoneReady, false);
   assert.ok(requests[0].endsWith('/v1/models/gpt-live-1'));
 
+  // The key is checked against the live model this installation uses.
+  const openai = (status) => status.checks.find((c) => c.id === 'openai_key');
+  requests.length = 0;
+  const newer = await setupStatus({ root, env: { SMITLINE_LIVE_MODEL: 'gpt-live-1.1' }, fetchImpl, runner, find });
+  assert.equal(openai(newer).ok, true);
+  assert.ok(requests[0].endsWith('/v1/models/gpt-live-1.1'));
+  const unknown = await setupStatus({
+    root, env: { SMITLINE_LIVE_MODEL: 'gpt-live-2' }, fetchImpl, runner, find, verify: false,
+  });
+  assert.equal(openai(unknown).ok, false);
+  assert.match(openai(unknown).detail, /SMITLINE_LIVE_MODEL must be one of/);
+
   const noAccess = await setupStatus({
     root, env: {}, runner, find, fetchImpl: async (url) => (String(url).includes('openai')
       ? new Response('{}', { status: 404 }) : fetchImpl(url)),

@@ -525,6 +525,7 @@ class PoolEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         dotenv = {**INSTALLATION_SECRETS, 'OPENAI_API_KEY': 'sk-proj-installation',
                   'SMITLINE_VOICE': 'cinder', 'SMITLINE_OWNER_NAME': 'Robin',
                   'SMITLINE_PARTICIPANT_NAME': "Robin's notetaker",
+                  'SMITLINE_LIVE_MODEL': 'gpt-live-1.1',
                   'SMITLINE_MEETING_BACKEND_MODEL': 'gpt-5.6-terra', 'SMITLINE_MEETING_INTRO': '0'}
         (self.root / '.env').write_text(''.join(f'{key}={value}\n' for key, value in dotenv.items()))
         (self.root / '.env.meeting').write_text(
@@ -582,6 +583,7 @@ class PoolEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         # .env.meeting over it, plus the daemon's own environment for the allowed settings.
         self.assertEqual(mine, {
             'OPENAI_API_KEY': 'sk-proj-installation', 'SMITLINE_VOICE': 'quartz',
+            'SMITLINE_LIVE_MODEL': 'gpt-live-1.1',
             'SMITLINE_OWNER_NAME': 'Robin', 'SMITLINE_PARTICIPANT_NAME': "Robin's notetaker",
             'SMITLINE_MEETING_BACKEND_MODEL': 'gpt-5.6-terra', 'SMITLINE_MEETING_INTRO': '0',
             'SMITLINE_MEETING_INSTRUCTIONS': 'Take notes only.', 'SMITLINE_MEETING_CAMERA_STYLE': 'animated'})

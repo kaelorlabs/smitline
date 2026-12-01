@@ -6,6 +6,7 @@ from call_brief import NEW_ROOM
 from call_hooks import LOCAL_OWNER, CallRefused, owner_settings, read_env_file
 import dial_in
 from meeting_lifecycle import AGENT_ENDINGS
+from phone_line import check_live_model
 
 # The handoff's endReason when a meeting started in the background never came up
 # (runtime_daemon._start_in_background).
@@ -17,6 +18,7 @@ MEETING_SETTINGS = ('SMITLINE_VOICE', 'SMITLINE_PARTICIPANT_NAME', 'SMITLINE_OWN
 # code). Nothing else of the installation's settings reaches it. The first four are per owner.
 POOL_OWNER_SETTINGS = MEETING_SETTINGS + ('SMITLINE_EXTRA_VOICES',)
 POOL_MEETING_SETTINGS = POOL_OWNER_SETTINGS + (
+    'SMITLINE_LIVE_MODEL',
     'SMITLINE_MEETING_BACKEND_MODEL', 'SMITLINE_MEETING_WEB_SEARCH', 'SMITLINE_MEETING_INSTRUCTIONS',
     'SMITLINE_MEETING_INTRO', 'SMITLINE_MEETING_CAMERA_STYLE', 'SMITLINE_MEETING_CAMERA_PACK',
     'SMITLINE_MEETING_IDLE_LEAVE_SECONDS',
@@ -204,7 +206,8 @@ class MeetingLine:
     channel = 'meeting'
 
     def __init__(self, daemon, *, poll_interval=2.0, handoff_timeout=120.0,
-                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, phone=None):
+                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, phone=None,
+                 voice_model=None):
         self.daemon = daemon
         # The phone line, for meetings joined by their dial-in number (dial_in.py).
         self.phone = phone
@@ -212,6 +215,8 @@ class MeetingLine:
         self._transcript = transcript or (lambda _meeting_id: [])
         # pieces(meeting_id): its transcript pieces, piece i being the live caption with seq i.
         self._pieces = pieces
+        # voice_model(meeting_id): the GPT-Live model it ran, from its archive; '' when unknown.
+        self._voice_model = voice_model or (lambda _meeting_id: '')
         self.poll_interval = poll_interval
         self.handoff_timeout = handoff_timeout
         self._sleep = sleep
@@ -240,6 +245,7 @@ class MeetingLine:
             status, code, message = problem
             raise CallRefused(code, message, status=status)
         hooks.credentials(owner, 'openai')
+        check_live_model(owner_settings(hooks, owner))
         if brief.to == NEW_ROOM:
             hooks.credentials(owner, 'daily')  # Smitline makes the room when the call is placed
 
@@ -381,7 +387,11 @@ class MeetingLine:
         self._meetings.pop(ctx.call_id, None)
         self._canceled.discard(ctx.call_id)
         self._over_time.discard(ctx.call_id)
-        await ctx.finish(reason, usage={'voiceSeconds': seconds}, handoff=handoff, error=error)
+        usage = {'voiceSeconds': seconds}
+        voice_model = self._voice_model(meeting_id)
+        if voice_model:
+            usage['voiceModel'] = voice_model
+        await ctx.finish(reason, usage=usage, handoff=handoff, error=error)
 
     async def _await_handoff(self, meeting_id, owner):
         deadline = self._now() + self.handoff_timeout
