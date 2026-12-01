@@ -16,9 +16,10 @@ from phone_prompts import DEFAULT_BACKEND_MODEL
 
 PRICES_AS_OF = '2026-11-11'
 CURRENCY = 'USD'
-# GPT-Live bills voice sessions per second at a per-minute rate.
+# GPT-Live bills voice sessions per second at a per-minute rate. A call that did not record
+# its model (usage.voiceModel) is priced as VOICE_MODEL.
 VOICE_MODEL = 'gpt-live-1'
-VOICE_PER_MINUTE = {'gpt-live-1': 0.05}
+VOICE_PER_MINUTE = {'gpt-live-1': 0.05, 'gpt-live-1.1': 0.05}
 # Text models in USD per million tokens: input, cached input, output.
 TOKEN_PRICES = {
     'gpt-6-astra': (10.00, 1.00, 50.00),
@@ -113,8 +114,12 @@ def _voice_item(usage):
     seconds = usage.get('voiceSeconds') or usage.get('usageSeconds') or 0
     if not seconds:
         return None
-    rate = VOICE_PER_MINUTE[VOICE_MODEL]
-    return {'kind': 'voice', 'model': VOICE_MODEL, 'seconds': seconds,
+    model = usage.get('voiceModel') or VOICE_MODEL
+    rate = VOICE_PER_MINUTE.get(model)
+    if rate is None:
+        return {'kind': 'voice', 'model': model, 'seconds': seconds, 'amount': None,
+                'source': 'list_price'}
+    return {'kind': 'voice', 'model': model, 'seconds': seconds,
             'amount': _money(seconds / 60 * rate), 'source': 'list_price', 'ratePerMinute': rate}
 
 

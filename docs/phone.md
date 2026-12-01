@@ -154,6 +154,7 @@ Set `SMITLINE_ACCEPT_INBOUND=1`, `SMITLINE_OWNER_NAME`, and optionally `SMITLINE
 | `SMITLINE_VOICE` | `marin` | Default GPT-Live voice for phone calls, and for meetings without `SMITLINE_MEETING_VOICE`; a brief's `voice` wins. `smitline setup voice --set <name>`, or the agent's `update_profile` with `voices`, changes it. |
 | `SMITLINE_MEETING_VOICE` | none | Default GPT-Live voice for meetings, joined by link or by phone (`smitline setup voice --meeting <name>`, or `update_profile`); a brief's `voice` wins. |
 | `SMITLINE_EXTRA_VOICES` | none | Comma-separated voice names to allow beyond the documented ones. |
+| `SMITLINE_LIVE_MODEL` | `gpt-live-1` | GPT-Live model for phone calls (relayed or SIP) and meetings: `gpt-live-1` or `gpt-live-1.1`. Any other name refuses the call. A call keeps the model it started with. OpenAI limits each model's concurrent sessions separately. OpenAI's SIP guide shows only `gpt-live-1`: test your SIP mode before you use `gpt-live-1.1` with it. |
 | `SMITLINE_PHONE_BACKEND_MODEL` | `gpt-5.6-terra` | Responses model behind the voice. |
 | `SMITLINE_PHONE_WEB_SEARCH` | off | `1` adds web search to the backend. |
 | `SMITLINE_SUMMARY_MODEL` | `gpt-5.6-luna` | Model that writes the call result. |

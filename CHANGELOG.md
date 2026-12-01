@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **GPT-Live 1.1 can be tried.** `SMITLINE_LIVE_MODEL=gpt-live-1.1` (`smitline setup set SMITLINE_LIVE_MODEL gpt-live-1.1`) uses it for phone calls, relayed or over SIP, and for meetings, joined by link or by phone; `gpt-live-1` stays the default. A call keeps the model it started with, also when the voice starts again after a hold. Any other name refuses calls before they are placed. A call's usage says which model it ran (`voiceModel`), and its cost is priced by it. `smitline setup status` checks that the OpenAI key can use the chosen model, and `scripts/phone_sim.py --live-model` runs the simulated calls with either one.
+
 ## 0.3.18 — 2026-11-27
 
 - **Phone calls take about half as much of the daemon's CPU.** The clock that paces the voice to the phone provider's playback looked back over its last 20 seconds of audio, about 1,000 frames, on every frame it received: 50 times a second per call. In a load test of Smitline Cloud's call server (40 calls at once, a third of them on hold), that was 43% of the daemon's CPU. It now looks back once a second, and between looks only the newest frame can move it. The same machine carries about 1.8 times as many calls at once before the audio breaks up.

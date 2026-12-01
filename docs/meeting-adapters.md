@@ -21,7 +21,7 @@ A connected profile marker means a signed-in account menu was seen. Google or Mi
 
 ## Voice context and usage
 
-The runtime keeps **one continuous `gpt-live-1` session** from admission to shutdown, preserving the original audio conversation within the model's context limits. Its live instructions default to silence and permit a response only for a direct address, an explicit question or task, or an important factual correction that can be established. Questions that need careful reasoning or precise facts go to a backend model through Responses delegation (`SMITLINE_MEETING_BACKEND_MODEL`, default `gpt-5.6-terra`; `SMITLINE_MEETING_WEB_SEARCH=1` adds OpenAI web search). The backend gets the meeting context and guidance.
+The runtime keeps **one continuous GPT-Live session** from admission to shutdown, preserving the original audio conversation within the model's context limits. Its live instructions default to silence and permit a response only for a direct address, an explicit question or task, or an important factual correction that can be established. Questions that need careful reasoning or precise facts go to a backend model through Responses delegation (`SMITLINE_MEETING_BACKEND_MODEL`, default `gpt-5.6-terra`; `SMITLINE_MEETING_WEB_SEARCH=1` adds OpenAI web search). The backend gets the meeting context and guidance.
 
 **Quiet participation is not zero API usage.** Live has no Realtime `create_response: false` control. Prompted selectivity reduces unnecessary responses but does not guarantee that the service never generates one. A backend answer already requested can arrive after the conversation has moved on.
 

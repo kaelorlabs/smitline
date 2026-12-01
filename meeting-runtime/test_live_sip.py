@@ -57,6 +57,11 @@ class SipConfigTests(unittest.TestCase):
         self.assertEqual(config['audio']['format'], PCMU8)  # the original is untouched
         self.assertNotIn('audio', sip_session(session_config(instructions='x', audio_format=PCMU8)))
 
+    def test_sip_sessions_keep_the_chosen_model(self):
+        config = session_config(instructions='x', audio_format=PCMU8, model='gpt-live-1.1')
+        self.assertEqual(sip_session(config)['model'], 'gpt-live-1.1')
+        self.assertEqual(sip_session(config, accept=True)['model'], 'gpt-live-1.1')
+
     def test_sip_uri_carries_correlation_headers(self):
         self.assertEqual(openai_sip_uri('proj_1'), 'sip:proj_1@sip.api.openai.com;transport=tls')
         self.assertEqual(openai_sip_uri('proj_1', {'X-Smitline-Call': 'call-0123456789abcdef'}),

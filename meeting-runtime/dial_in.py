@@ -43,7 +43,9 @@ from meeting_lifecycle import (
     LEAVING_INSTRUCTIONS, LeaveJudge, asks_to_leave, leave_end_reason, only_closing,
     says_goodbye,
 )
-from phone_line import GOODBYE_POLL, OVERRUN_SECONDS, RING_SECONDS, PhoneSession
+from phone_line import (
+    GOODBYE_POLL, OVERRUN_SECONDS, RING_SECONDS, PhoneSession, check_live_model,
+)
 from phone_line import owner_settings as phone_owner_settings
 
 
@@ -79,6 +81,10 @@ def phone_problem(line, credentials):
         credentials('twilio')
     except MissingCredentials as error:
         return CallRefused('not_configured', str(error), status=503)
+    try:
+        check_live_model(line.environ())
+    except CallRefused as error:
+        return error
     if not line.gateway_ready:
         return CallRefused('gateway_unavailable', 'The phone gateway could not start; see the daemon '
                            'log. Set SMITLINE_GATEWAY_PORT to a free port.')
@@ -198,7 +204,7 @@ def fall_back(meeting_line, ctx, handoff):
 
 # The voice on the line -----------------------------------------------------------------------------
 
-def voice_config(brief, settings):
+def voice_config(brief, settings, *, model=None):
     """The GPT-Live session for a meeting joined by phone: the meeting's participation policy, its
     name and leaving rules, the spoken hello, the brief's context, on the phone's G.711 audio. Its
     voice is a meeting's: the brief's, else the owner's meeting voice, else SMITLINE_VOICE."""
@@ -208,7 +214,7 @@ def voice_config(brief, settings):
     from phone_prompts import DEFAULT_BACKEND_MODEL
     from runtime_state import DEFAULT_PARTICIPANT_NAME
     from startup_input import context_text, handoff_from_state, handoff_to_session_input
-    from voice_core import PCMU8, session_config
+    from voice_core import LIVE_MODEL, PCMU8, session_config
     owner = brief.on_behalf_of
     name = ' '.join(str(settings.get('SMITLINE_PARTICIPANT_NAME') or '').split())[:80] or DEFAULT_PARTICIPANT_NAME
     guidance = ' '.join(str(settings.get('SMITLINE_MEETING_INSTRUCTIONS') or '').split())[:2000]
@@ -242,7 +248,7 @@ def voice_config(brief, settings):
     }}
     return session_config(instructions=instructions, audio_format=PCMU8,
                           voice=brief.voice or voice_defaults(settings)['meeting'], delegation=delegation,
-                          seed_input=handoff_to_session_input(handoff))
+                          seed_input=handoff_to_session_input(handoff), model=model or LIVE_MODEL)
 
 
 def idle_leave_seconds(settings):
@@ -299,7 +305,7 @@ class DialInSession(PhoneSession):
         self.judge = LeaveJudge(self.api_key)
 
     def config(self):
-        return voice_config(self.brief, self.settings)
+        return voice_config(self.brief, self.settings, model=self.voice_model)
 
     # In the meeting, or waiting to be let in -------------------------------------------------------
 

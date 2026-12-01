@@ -5,6 +5,7 @@ import os
 
 from meeting_intro import owner_name
 from runtime_state import DEFAULT_PARTICIPANT_NAME, environ_from_state, read_json
+from voice_core import LIVE_MODEL, live_model
 
 
 logger = logging.getLogger('colleague.meeting')
@@ -46,6 +47,8 @@ class RuntimeConfig:
     # Responses delegation: the backend model GPT-Live hands hard questions to.
     backend_model: str = ''
     web_search: bool = False
+    # The GPT-Live model that listens and speaks (voice_core.LIVE_MODELS).
+    live_model: str = LIVE_MODEL
     # 'still' (default): one picture per state, almost no CPU. 'animated': the 30 fps canvas.
     # 'mascot': the clips of a presence pack (camera_pack, presence_pack.py), a few frames a second.
     camera_style: str = 'still'
@@ -108,6 +111,7 @@ class RuntimeConfig:
                    owner_name=owner_name(state, env),
                    backend_model=backend_model or DEFAULT_BACKEND_MODEL,
                    web_search=web_search,
+                   live_model=live_model(env),
                    camera_style=camera_style,
                    camera_pack=camera_pack,
                    idle_leave_seconds=idle_leave_seconds)

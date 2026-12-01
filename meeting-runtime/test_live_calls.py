@@ -11,7 +11,9 @@ import call_service
 from aiohttp.test_utils import TestClient, TestServer
 from api_tokens import ApiTokenStore
 
-from meeting_finalizer import archive_dir, meeting_transcript, meeting_transcript_pieces
+from meeting_finalizer import (
+    archive_dir, meeting_transcript, meeting_transcript_pieces, meeting_voice_model,
+)
 from meeting_line import LiveTranscript, MeetingLine
 from runtime_daemon import RuntimeDaemon, create_app
 from test_call_service import ZOOM, FakeDaemon, FakeSession, ServiceHarness, brief
@@ -319,6 +321,21 @@ class ArchivePieceTests(unittest.TestCase):
                              [{'speaker': 'meeting', 'text': 'Hi there'},
                               {'speaker': 'agent', 'text': 'Hello'}])
             self.assertEqual(meeting_transcript_pieces(Path(temp), 'mtg-missing00001'), [])
+
+    def test_the_archive_says_which_live_model_ran(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = archive_dir(Path(temp), 'mtg-model000001')
+            directory.mkdir(parents=True)
+            usage = directory / 'usage.json'
+            for saved, expected in (({'usage': {'voiceModel': 'gpt-live-1.1'}}, 'gpt-live-1.1'),
+                                    ({'usage': {'voiceModel': 'something-else'}}, ''),
+                                    ({'usage': {'voiceModel': ['gpt-live-1']}}, ''),
+                                    ({'usage': {}}, ''), ({}, ''), ([], '')):
+                usage.write_text(json.dumps(saved), encoding='utf-8')
+                self.assertEqual(meeting_voice_model(Path(temp), 'mtg-model000001'), expected)
+            usage.write_text('not json', encoding='utf-8')
+            self.assertEqual(meeting_voice_model(Path(temp), 'mtg-model000001'), '')
+            self.assertEqual(meeting_voice_model(Path(temp), 'mtg-missing00001'), '')
 
 
 class BridgeCaptionTests(unittest.TestCase):

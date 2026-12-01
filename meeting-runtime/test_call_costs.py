@@ -90,6 +90,16 @@ class CallCostTests(unittest.TestCase):
         self.assertEqual(cost['unpriced'], ['gpt-9-mystery'])
         self.assertEqual(cost['total'], 0.0)
 
+    def test_the_voice_is_priced_as_the_model_the_call_ran(self):
+        voice = by_kind(call_cost(phone_record(voiceSeconds=60, voiceModel='gpt-live-1.1')))['voice']
+        self.assertEqual((voice['model'], voice['amount']), ('gpt-live-1.1', 0.05))
+        # Calls from before the model was recorded.
+        voice = by_kind(call_cost(phone_record(voiceSeconds=60)))['voice']
+        self.assertEqual((voice['model'], voice['amount']), ('gpt-live-1', 0.05))
+        cost = call_cost(phone_record(voiceSeconds=60, voiceModel='gpt-live-9'))
+        self.assertIsNone(by_kind(cost)['voice']['amount'])
+        self.assertEqual(cost['unpriced'], ['gpt-live-9'])
+
     def test_older_records_use_the_default_models(self):
         cost = call_cost(phone_record(backendTokens={'input': 10, 'output': 5},
                                       summaryTokens={'input': 10, 'output': 5}))

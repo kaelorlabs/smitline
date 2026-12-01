@@ -31,6 +31,7 @@ class RuntimeConfigTests(unittest.TestCase):
 
     def test_invalid_values_fail_at_startup(self):
         for env in ({'SMITLINE_MEETING_BACKEND_MODEL': 'two words'},
+                    {'SMITLINE_LIVE_MODEL': 'gpt-live-2'},
                     {'SMITLINE_MEETING_INSTRUCTIONS': 'x' * 2001},
                     {'SMITLINE_PARTICIPANT_NAME': ''},
                     {'SMITLINE_MEETING_CAMERA_STYLE': 'video'}):

@@ -368,12 +368,14 @@ class MeetingLineTests(unittest.IsolatedAsyncioTestCase):
 
             async def no_sleep(_seconds):
                 await asyncio.sleep(0)
-            line = MeetingLine(daemon, sleep=no_sleep, monotonic=lambda: clock[0])
+            line = MeetingLine(daemon, sleep=no_sleep, monotonic=lambda: clock[0],
+                               voice_model=lambda _meeting_id: 'gpt-live-1.1')
             h = ServiceHarness(temp, lines={'meeting': line})
             record = await h.service.create(brief(channel='meeting', to=ZOOM))
             done = await h.service.wait(record['id'], timeout=5, owner='local')
             # Live from t=60 to the end at t=120: 60 s, not the 160 s until the handoff came.
             self.assertEqual(done['usage']['voiceSeconds'], 60)
+            self.assertEqual(done['usage']['voiceModel'], 'gpt-live-1.1')
             self.assertEqual(daemon.handoff_tries, 2)
             await h.service.shutdown()
 

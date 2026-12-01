@@ -38,6 +38,10 @@ class SessionConfigTests(unittest.TestCase):
         self.assertNotIn('input', config)
         self.assertEqual(config['model'], 'gpt-live-1')
 
+    def test_the_live_model_is_a_setting(self):
+        runtime = RuntimeConfig.from_environ({'SMITLINE_LIVE_MODEL': 'gpt-live-1.1'})
+        self.assertEqual(build_session_config(runtime)['model'], 'gpt-live-1.1')
+
     def test_hard_questions_use_responses_delegation(self):
         from phone_prompts import DEFAULT_BACKEND_MODEL
         config = build_session_config(RuntimeConfig.from_environ({'SMITLINE_OWNER_NAME': 'Robin'}))

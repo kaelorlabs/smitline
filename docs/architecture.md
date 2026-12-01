@@ -1,6 +1,6 @@
 # Architecture
 
-Smitline is a **local-first** runtime that gives any agent phone calls and meetings. The loopback daemon on `127.0.0.1` is the supported path. OpenAI GPT-Live (`gpt-live-1`) is the only voice: it does all listening and speaking. Browser profiles, transcripts, call records, and credentials stay on this computer.
+Smitline is a **local-first** runtime that gives any agent phone calls and meetings. The loopback daemon on `127.0.0.1` is the supported path. OpenAI GPT-Live is the only voice: it does all listening and speaking. `SMITLINE_LIVE_MODEL` picks its model, `gpt-live-1` (the default) or `gpt-live-1.1`. Browser profiles, transcripts, call records, and credentials stay on this computer.
 
 See [capabilities](capabilities.md) for the meeting platform matrix, [calls](calls.md) for the brief and result, and [phone calls](phone.md) for how a phone call runs.
 
@@ -21,7 +21,7 @@ Loopback daemon 127.0.0.1:8765
   └─ meetings         /v1/meetings ──► meeting container (Docker)
                                           browser + PulseAudio + Xvfb + virtual camera
                                           ◄──► Zoom / Teams / Meet web client
-                                          ◄──► GPT-Live (one gpt-live-1 session)
+                                          ◄──► GPT-Live (one session)
         ▲
 Local console 127.0.0.1:8095 (Meetings, Calls, and Account, local MCP endpoint)
 ```
@@ -84,7 +84,7 @@ sequenceDiagram
         Meet->>Bot: host admits
     end
     Bot->>Meet: connect computer audio
-    Bot->>Live: start one gpt-live-1 session (Responses delegation)
+    Bot->>Live: start one GPT-Live session (Responses delegation)
     Bot-->>Daemon: live
     Note over Daemon: meeting ends or the agent calls end_call
     Daemon-->>Agent: result summarized from the meeting's transcript (summary, decisions, action items, transcript)

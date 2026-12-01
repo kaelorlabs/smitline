@@ -39,6 +39,17 @@ def meeting_transcript_pieces(runtime_root, meeting_id):
     return pieces
 
 
+def meeting_voice_model(runtime_root, meeting_id):
+    """The GPT-Live model a finished meeting ran, as its archive says; '' when it does not."""
+    from voice_core import LIVE_MODELS
+    try:
+        path = archive_dir(runtime_root, meeting_id) / 'usage.json'
+        name = json.loads(path.read_text(encoding='utf-8'))['usage']['voiceModel']
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+    return name if name in LIVE_MODELS else ''
+
+
 def meeting_transcript(runtime_root, meeting_id):
     """A meeting's transcript from its archive, as call transcript entries.
 
