@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.19 — 2026-12-04
 
 - **A business is greeted with a plain hello, not as a person.** The opening used the first word of the contact's name as a first name, so a call to a restaurant opened with "Hi Biryani". Nothing scripts a name into the hello now: the voice is told who it is calling and greets a person by first name, and a business or an office with a plain hello. A question the other side asks your agent carries their name in full (`askedBy`: "Biryani Pot" or "Sam Rivera", no longer only the first word). A call to your own phone still greets you by first name.
 
