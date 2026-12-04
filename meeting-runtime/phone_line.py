@@ -28,7 +28,7 @@ from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_prompts import (
     DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, delegation_config, disclosure_reminder, goodbye_cue,
-    greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
+    contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
     voicemail_disclosure,
 )
 from briefing import backend_background, contact_for, voice_input, voice_notes
@@ -521,7 +521,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self.backend_tokens = {'input': 0, 'cached': 0, 'output': 0, 'webSearches': 0}
         self.backend_model = None
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
-        self.greet_name = None  # the person's name for the hello, when the profile or brief knows it
+        self.greet_name = None  # the owner's first name for the hello, on a call to their own phone
+        self.other_name = None  # the other side's full name, when the profile or brief knows it
         self._agent_said = ''  # everything the agent has said
         self._agent_turn = ''  # what it has said in its current turn
         self.heard_other = asyncio.Event()
@@ -591,13 +592,17 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         profile = self.ctx.profile()
         # The brief can name the person; otherwise the profile may know the number.
         contact = self.brief.contact or contact_for(profile, self.brief.to)
-        self.greet_name = greeting_name(contact)
+        # Their name, in full, says who asked when they ask the agent something. The hello names
+        # nobody but the owner: the name may be a business's (phone_prompts.GREETING).
+        self.other_name = contact_name(contact)
+        self.greet_name = None
         session = self.brief.session_context
         owner = self.brief.on_behalf_of
         self.calling_owner = (not self.inbound and not self.brief.rehearsal and _same_number(
             owner_settings(self.ctx, env).get('SMITLINE_OWNER_PHONE'), self.brief.to))
         if self.calling_owner:
             self.greet_name = greeting_name({'name': owner})
+            self.other_name = contact_name({'name': owner})
             # They know who is calling: there is no disclosure to check, remind, or report.
             self.disclosed.set()
         notes = voice_notes(profile, contact, session, owner)
@@ -991,7 +996,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         """The backend passes a request to the agent; it gets the tool result straight back."""
         if self.claims is not None:
             self.claims.tool_called()
-        message, output = self.desk.handle(call['arguments'], asked_by=self.greet_name or '',
+        message, output = self.desk.handle(call['arguments'], asked_by=self.other_name or '',
                                            following=self.ctx.agent_following())
         if message is not None:
             message.pop('seq', None)
@@ -1107,7 +1112,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         """Pass on a request the voice said it passed on, when its backend never did."""
         if self.claims is None:
             return
-        message = self.claims.due(asked_by=self.greet_name or '',
+        message = self.claims.due(asked_by=self.other_name or '',
                                   following=self.ctx.agent_following())
         if message is not None:
             message.pop('seq', None)

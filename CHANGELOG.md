@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A business is greeted with a plain hello, not as a person.** The opening used the first word of the contact's name as a first name, so a call to a restaurant opened with "Hi Biryani". Nothing scripts a name into the hello now: the voice is told who it is calling and greets a person by first name, and a business or an office with a plain hello. A question the other side asks your agent carries their name in full (`askedBy`: "Biryani Pot" or "Sam Rivera", no longer only the first word). A call to your own phone still greets you by first name.
+
 ## 0.3.18 — 2026-11-27
 
 - **Phone calls take about half as much of the daemon's CPU.** The clock that paces the voice to the phone provider's playback looked back over its last 20 seconds of audio, about 1,000 frames, on every frame it received: 50 times a second per call. In a load test of Smitline Cloud's call server (40 calls at once, a third of them on hold), that was 43% of the daemon's CPU. It now looks back once a second, and between looks only the newest frame can move it. The same machine carries about 1.8 times as many calls at once before the audio breaks up.

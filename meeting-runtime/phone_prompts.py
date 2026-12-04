@@ -111,7 +111,8 @@ TITLES = ('dr', 'mr', 'mrs', 'ms', 'prof')
 
 
 def greeting_name(contact):
-    """What to call the person in the hello: the first name, or the full name after a title."""
+    """What to call a person in the hello: the first name, or the full name after a title. Only for
+    the owner, on a call to their own phone: anyone else may be a business (GREETING)."""
     name = ' '.join(str((contact or {}).get('name') or '').split())
     if not name:
         return None
@@ -119,13 +120,26 @@ def greeting_name(contact):
     return name if first.rstrip('.').casefold() in TITLES else first
 
 
+def contact_name(contact):
+    """The other side's name as the brief or the profile gives it, in full ("Sam Rivera", "Biryani
+    Pot"), or None: it says who asked when they ask the agent something."""
+    return ' '.join(str((contact or {}).get('name') or '').split()) or None
+
+
+# How to greet whoever is on the other end. The name the brief or the profile gives may be a
+# business's, and a business's name is not a person's: the voice tells them apart from the name and
+# the call, as a caller would (Arun, 2026-11-30: a call to a restaurant opened with "Hi Biryani").
+GREETING = ('Greet a person by their first name, and a business or an office with a plain hello: its '
+            "name is not a person's name.")
+
+
 def _who_line(brief, contact, *, inbound):
     if not contact:
         return ''
     relation = f", {brief.on_behalf_of}'s {contact['relationship']}" if contact.get('relationship') else ''
     if inbound:
-        return f"The caller is {contact['name']}{relation}. Greet them by name."
-    return f"You are calling {contact['name']}{relation}. Greet them by name."
+        return f"The caller is {contact['name']}{relation}. {GREETING}"
+    return f"You are calling {contact['name']}{relation}. {GREETING}"
 
 
 def identity_rule(who):
@@ -203,7 +217,7 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
     # "AI assistant"); that it is an AI follows in the same opening, before they answer.
     steps = ('Open the way a person does on the phone, in one short turn: say who you are calling '
              'for, in a few words what it is about, and that you are their AI assistant, for '
-             f'example: "{opening_line(brief, greeting_name(contact))} ... '
+             f'example: "{opening_line(brief)} ... '
              f'{disclosure_line(brief)}." with the reason in place of the dots. Keep it relaxed '
              'rather than formal. Then stop, let them answer, and carry on the conversation.')
     if inbound:
@@ -380,7 +394,8 @@ def delegation_config(brief, *, model=None, web_search=False, inbound=False, bac
 
 def opening_cue(brief, *, inbound=False, name=None, recording=False, calling_owner=False,
                 hold=False):
-    """Spoken-content prompt sent once the line is live; GPT-Live paraphrases commentary."""
+    """Spoken-content prompt sent once the line is live; GPT-Live paraphrases commentary. `name` is
+    the owner's first name on a call to their own phone; other calls name nobody here (GREETING)."""
     who = brief.on_behalf_of
     if calling_owner:
         recorded = ' Say that the call is recorded.' if recording else ''
@@ -396,8 +411,8 @@ def opening_cue(brief, *, inbound=False, name=None, recording=False, calling_own
         told.append('that the call is recorded')
     told = ', '.join(told[:-1]) + f', and {told[-1]}'
     return ('The call just connected. Say only a short, relaxed hello that says you are calling on '
-            f'behalf of {who}, {told}, like "{opening_line(brief, name)} ... '
-            f'{disclosure_line(brief)}.", then stop and wait for them to answer. If an automated '
+            f'behalf of {who}, {told}, like "{opening_line(brief)} ... '
+            f'{disclosure_line(brief)}." {GREETING} Then stop and wait for them to answer. If an automated '
             'assistant or voicemail greeting is still talking, let it finish first.'
             + (' If it is an automated phone menu, do not say hello: listen to its options.'
                if brief.phone_menus else '')

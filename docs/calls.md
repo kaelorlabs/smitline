@@ -77,7 +77,7 @@ A phone call gets three levels of context, so the voice can talk like someone wh
 
 The goal leads: it goes into GPT-Live's instructions, together with the profile's standing boundaries. The voice also starts with short reference notes: the owner, the person called, and the session's summary, facts, decisions, and open questions, cut to about 1,800 tokens. They are marked as background rather than an agenda, so the voice uses them when they help and does not recite them. The backend model the voice consults for harder questions gets everything, `details` included, up to about 12,000 tokens.
 
-The person called comes from `contact`, or else from the profile entry with the same phone number. The voice greets them by name and matches the relationship unless `tone` says otherwise. The result's `details` answer each of the `questions`.
+The person called comes from `contact`, or else from the profile entry with the same phone number. The voice greets a person by first name and a business or an office with a plain hello, and matches the relationship unless `tone` says otherwise. A question they ask your agent carries their name in full (`askedBy`). The result's `details` answer each of the `questions`.
 
 ```json
 {

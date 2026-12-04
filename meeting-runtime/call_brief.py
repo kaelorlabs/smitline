@@ -534,11 +534,12 @@ def default_voice(environ=None):
     return voice if voice in available_voices(env) else DEFAULT_VOICE
 
 
-def opening_line(brief, name=None):
+def opening_line(brief):
     """How a phone call opens: a normal hello naming who the call is for. The reason and the AI
-    disclosure follow in the same turn."""
-    hello = f'Hey {name}' if name else 'Hi'
-    return f"{hello}, I'm calling on behalf of {brief.on_behalf_of} about"
+    disclosure follow in the same turn. It names nobody: the voice greets a person by first name
+    and a business with a plain hello (phone_prompts.GREETING), as a business's name is not a
+    person's (a call to a restaurant once opened with "Hi Biryani")."""
+    return f"Hi, I'm calling on behalf of {brief.on_behalf_of} about"
 
 
 def disclosure_line(brief):

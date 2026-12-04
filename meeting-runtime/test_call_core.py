@@ -41,8 +41,8 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(brief.to, '+14155550142')
         self.assertEqual(brief.max_minutes, 10)
         self.assertEqual(brief.to_dict()['mayAgreeTo'], ['6:30 to 7:30pm'])
+        # The opening names nobody: a person's first name is the voice's to add (phone_prompts.GREETING).
         self.assertEqual(opening_line(brief), "Hi, I'm calling on behalf of Robin about")
-        self.assertEqual(opening_line(brief, 'Sam'), "Hey Sam, I'm calling on behalf of Robin about")
         self.assertEqual(disclosure_line(brief), "I'm Robin's AI assistant")
 
     def test_missing_fields_come_with_questions(self):
