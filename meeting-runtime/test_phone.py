@@ -547,9 +547,11 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Speaking with: Sam, Robin's close friend", notes)
         self.assertNotIn('Pricing', notes)
         instructions = config['instructions']
-        self.assertIn("You are calling Sam, Robin's close friend. Greet them by name", instructions)
-        self.assertIn('"Hey Sam, I\'m calling on behalf of Robin about ... I\'m Robin\'s AI assistant." '
+        self.assertIn("You are calling Sam, Robin's close friend. Greet a person by their first name, "
+                      'and a business or an office with a plain hello', instructions)
+        self.assertIn('"Hi, I\'m calling on behalf of Robin about ... I\'m Robin\'s AI assistant." '
                       'with the reason in place of the dots.', instructions)
+        self.assertNotIn('Hey Sam', instructions)
         self.assertIn('Find out:\n- Launch now or wait, and why?', instructions)
         self.assertIn('your context holds reference notes', instructions)
         self.assertIn('Robin always wants these kept, on every call:\n- Never discuss money.', instructions)
@@ -1046,8 +1048,9 @@ class PromptTests(unittest.TestCase):
 
     def test_the_opening_cue_says_who_why_and_that_it_is_an_ai(self):
         parsed = CallBrief.from_dict(brief())
-        cue = opening_cue(parsed, name='Sam')
-        self.assertIn('"Hey Sam, I\'m calling on behalf of Robin about ... I\'m Robin\'s AI assistant."', cue)
+        cue = opening_cue(parsed)
+        self.assertIn('"Hi, I\'m calling on behalf of Robin about ... I\'m Robin\'s AI assistant." Greet a '
+                      'person by their first name, and a business or an office with a plain hello', cue)
         self.assertIn('calling on behalf of Robin, in a few words what about, and that you are their AI '
                       'assistant, like', cue)
         self.assertNotIn('recorded', cue)

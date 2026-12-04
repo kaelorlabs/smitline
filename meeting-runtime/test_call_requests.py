@@ -942,7 +942,8 @@ class PhoneRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call_id, 'fc-1')
         self.assertEqual((json.loads(output)['requestId'], json.loads(output)['status']), ('r1', 'noted'))
         stored = self.h.store.get(record['id'])['requests'][0]
-        self.assertEqual((stored['id'], stored['askedBy'], stored['kind']), ('r1', 'Sam', 'question'))
+        # Who asked, in full: the brief's name may be a business's, and its first word is not a name.
+        self.assertEqual((stored['id'], stored['askedBy'], stored['kind']), ('r1', 'Sam Rivera', 'question'))
         # The agent follows now; the next request is passed on.
         await self.h.service.wait(record['id'], owner='local', timeout=0, since='')
         live.push(function_call('ask_agent', {'action': 'ask', 'requestId': '', 'kind': 'task',
@@ -976,9 +977,33 @@ class PhoneRequestTests(unittest.IsolatedAsyncioTestCase):
             await until(lambda: self.h.store.get(record['id']).get('requests'), 4)
         request = self.h.store.get(record['id'])['requests'][0]
         self.assertEqual((request['text'], request['source'], request['askedBy']),
-                         ('Could you ask my agent for the PR link?', 'speech', 'Sam'))
+                         ('Could you ask my agent for the PR link?', 'speech', 'Sam Rivera'))
         events = self.h.service.events(record['id'])
         self.assertEqual(next(e for e in events if e['type'] == 'call.request')['data']['source'], 'speech')
+        await ws.close()
+        await asyncio.wait_for(task, 3)
+
+    async def test_a_business_is_greeted_with_a_plain_hello_and_named_in_full(self):
+        # Arun, 2026-11-30: a call to a restaurant opened with "Hi Biryani", the first word of its
+        # name scripted as a first name. Nothing scripts a name now; the voice is told who it calls.
+        from phone_prompts import opening_cue
+        record, session = await self.h.dial(canDo=CAN_DO, contact={'name': 'Biryani Pot'})
+        ws, live, task = await self.h.connect(record, session)
+        prompt = live.config['instructions']
+        self.assertIn('You are calling Biryani Pot. Greet a person by their first name, and a business '
+                      "or an office with a plain hello: its name is not a person's name.", prompt)
+        self.assertIn('"Hi, I\'m calling on behalf of Robin about ...', prompt)
+        self.assertIsNone(session.greet_name)
+        cue = opening_cue(session.brief, name=session.greet_name)
+        for said in (prompt, cue):
+            self.assertNotIn('Hey Biryani', said)
+            self.assertNotIn('Hi Biryani', said)
+        live.push({'type': 'session.started', 'session': {'id': 'sess_1'}})
+        live.push(function_call('ask_agent', {'action': 'ask', 'requestId': '', 'kind': 'question',
+                                              'text': 'Do you want raita with that?', 'askedBy': ''}))
+        await until(lambda: live.outputs)
+        stored = self.h.store.get(record['id'])['requests'][0]
+        self.assertEqual(stored['askedBy'], 'Biryani Pot')
         await ws.close()
         await asyncio.wait_for(task, 3)
 
