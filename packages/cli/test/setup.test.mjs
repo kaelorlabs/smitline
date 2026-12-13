@@ -299,7 +299,7 @@ test('status reports what to ask the user, and verifies keys when present', asyn
   assert.equal(trialAccount.ok, false);
   assert.match(trialAccount.detail, /free trial blocks the live call audio/);
   assert.equal(twilioTrial.phoneReady, false);
-  assert.ok(requests[0].endsWith('/v1/models/gpt-live-1'));
+  assert.ok(requests[0].endsWith('/v1/models/gpt-live-1.1'));
 
   const noAccess = await setupStatus({
     root, env: {}, runner, find, fetchImpl: async (url) => (String(url).includes('openai')
@@ -560,6 +560,7 @@ test('status verifies a SignalWire account on its Space and suggests its number'
   await fs.writeFile(path.join(root, '.env'), [
     'OPENAI_API_KEY=sk-test', 'SMITLINE_OWNER_NAME=Robin', 'SMITLINE_OWNER_PHONE=+14165550100',
     'SIGNALWIRE_SPACE=acme.signalwire.com', 'SIGNALWIRE_PROJECT_ID=1a2b3c4d-0000', 'SIGNALWIRE_API_TOKEN=PT-secret',
+    'SMITLINE_VOICE_MODEL=gpt-live-1',
   ].join('\n'));
   const requests = [];
   const fetchImpl = async (url, options) => {
@@ -575,6 +576,8 @@ test('status verifies a SignalWire account on its Space and suggests its number'
   assert.equal(account.label, 'SignalWire account');
   assert.equal(account.ok, true);
   assert.match(account.detail, /trial: calls only numbers you bought or verified/);
+  // The key is checked against the model the calls use.
+  assert.equal(requests.find(([url]) => new URL(url).hostname === 'api.openai.com')[0], 'https://api.openai.com/v1/models/gpt-live-1');
   const accountRequest = requests.find(([url]) => url.includes('/Accounts/1a2b3c4d-0000.json'));
   assert.equal(accountRequest[0], 'https://acme.signalwire.com/api/laml/2010-04-01/Accounts/1a2b3c4d-0000.json');
   assert.equal(accountRequest[1], `Basic ${Buffer.from('1a2b3c4d-0000:PT-secret').toString('base64')}`);

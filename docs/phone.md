@@ -1,6 +1,6 @@
 # Phone calls
 
-Smitline places phone calls through your SignalWire or Twilio account and talks with GPT-Live-1. Start a call with a brief through `/v1/calls` (see [calls](calls.md)); the result comes back when the call ends.
+Smitline places phone calls through your SignalWire or Twilio account and talks with GPT-Live (`gpt-live-1.1`). Start a call with a brief through `/v1/calls` (see [calls](calls.md)); the result comes back when the call ends.
 
 ## How a call runs
 
@@ -10,7 +10,7 @@ sequenceDiagram
     participant Daemon as Daemon (loopback)
     participant Twilio
     participant Gateway as Phone gateway (public)
-    participant Live as GPT-Live-1
+    participant Live as GPT-Live
     Agent->>Daemon: POST /v1/calls (brief)
     Daemon->>Twilio: create call (TwiML: Connect Stream + call token)
     Twilio-->>Gateway: status: ringing, answered
@@ -154,6 +154,7 @@ Set `SMITLINE_ACCEPT_INBOUND=1`, `SMITLINE_OWNER_NAME`, and optionally `SMITLINE
 | `SMITLINE_VOICE` | `marin` | Default GPT-Live voice for phone calls, and for meetings without `SMITLINE_MEETING_VOICE`; a brief's `voice` wins. `smitline setup voice --set <name>`, or the agent's `update_profile` with `voices`, changes it. |
 | `SMITLINE_MEETING_VOICE` | none | Default GPT-Live voice for meetings, joined by link or by phone (`smitline setup voice --meeting <name>`, or `update_profile`); a brief's `voice` wins. |
 | `SMITLINE_EXTRA_VOICES` | none | Comma-separated voice names to allow beyond the documented ones. |
+| `SMITLINE_VOICE_MODEL` | `gpt-live-1.1` | The GPT-Live model for phone calls and meetings: `gpt-live-1.1`, or `gpt-live-1` until OpenAI shuts it down on 1 June 2027. Any other value is ignored and the default kept, because each call's cost prices its voice by the model (`usage.voiceModel`). |
 | `SMITLINE_PHONE_BACKEND_MODEL` | `gpt-5.6-terra` | Responses model behind the voice. |
 | `SMITLINE_PHONE_WEB_SEARCH` | off | `1` adds web search to the backend. |
 | `SMITLINE_SUMMARY_MODEL` | `gpt-5.6-luna` | Model that writes the call result. |

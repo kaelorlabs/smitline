@@ -25,4 +25,4 @@ Live tenant policy can still refuse admission. Browser fixtures do not prove pro
 
 ## Voice
 
-GPT-Live (`gpt-live-1`) is the only voice on every channel. It hands harder questions to a backend model through Responses delegation: `SMITLINE_PHONE_BACKEND_MODEL` for phone calls and `SMITLINE_MEETING_BACKEND_MODEL` for meetings, both `gpt-5.6-terra` by default. `SMITLINE_PHONE_WEB_SEARCH=1` and `SMITLINE_MEETING_WEB_SEARCH=1` add OpenAI web search to that backend.
+GPT-Live (`gpt-live-1.1`; `SMITLINE_VOICE_MODEL=gpt-live-1` keeps the older model until OpenAI shuts it down on 1 June 2027) is the only voice on every channel. It hands harder questions to a backend model through Responses delegation: `SMITLINE_PHONE_BACKEND_MODEL` for phone calls and `SMITLINE_MEETING_BACKEND_MODEL` for meetings, both `gpt-5.6-terra` by default. `SMITLINE_PHONE_WEB_SEARCH=1` and `SMITLINE_MEETING_WEB_SEARCH=1` add OpenAI web search to that backend.

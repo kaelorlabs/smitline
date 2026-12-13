@@ -40,7 +40,7 @@ Smitline should then:
 2. Ask, through the agent, for anything missing instead of guessing.
 3. Place the phone call through the user's SignalWire or Twilio account, or join Zoom, Microsoft Teams, or Google Meet as one visible participant.
 4. Open with who the call is for and why, and say during the call that it is an AI, before the goodbye at the latest.
-5. Keep one continuous `gpt-live-1` session for the conversation, listen continuously, and speak selectively.
+5. Keep one continuous `gpt-live-1.1` session for the conversation, listen continuously, and speak selectively.
 6. Hand questions that need careful reasoning or precise facts to a backend model that knows the brief.
 7. Show a safe, non-sensitive visual presence in meetings.
 8. Persist transcripts, events, call records, and costs outside model memory.
@@ -99,7 +99,7 @@ These decisions should not be reversed casually. A proposal to change one should
 
 1. **Runtime and SDK first.** The daemon owns calls and meetings. SDKs, CLI, console, and MCP are clients of the same runtime. MCP is a compatibility surface, not a second implementation.
 2. **The console is optional.** It is an operations and fallback console, not the agent-native experience.
-3. **One continuous GPT-Live session.** Use `gpt-live-1` for the whole call or meeting with `store: false`. Do not switch to transcription-only mode and lose original audio context. GPT-Live is the only voice; nothing else listens or speaks.
+3. **One continuous GPT-Live session.** Use `gpt-live-1.1` for the whole call or meeting with `store: false`. Do not switch to transcription-only mode and lose original audio context. GPT-Live is the only voice; nothing else listens or speaks.
 4. **GPT-Live owns conversational behavior.** It decides when to speak and how to handle pauses and interruptions. Do not add local silence timers, backchannel classifiers, wake phrases, or an `Allow speaking` product toggle as the normal interaction model.
 5. **Selective participation.** Instructions should make Smitline a quiet, useful participant in meetings. It should answer direct requests and intervene when necessary for a material factual or safety correction, not reply to every sentence.
 6. *Retired 2026-09-30.* Client delegation to a coding-agent provider. Meetings now use Responses delegation, as phone calls do (decision 23).
@@ -138,7 +138,7 @@ Status meanings:
 | Microsoft Teams adapter | Partial | Guest-first join, Microsoft profile fallback, audio, mute, participant count, and termination handling exist. Tenant-policy and audio acceptance coverage remains limited. |
 | Google Meet adapter | Partial | Guest-first join and Google profile fallback exist with fixture coverage. Full live acceptance remains outstanding. |
 | Meeting container | Implemented | One image, `ghcr.io/kaelorlabs/smitline-meeting`, from `Dockerfile.meeting` (Playwright Chromium, PulseAudio, Xvfb, x11vnc/noVNC), pulled on the first meeting (built as `smitline-meeting:local` from a checkout). Uses a vendored subset of Joinly for the browser session, virtual devices, camera feed, and Teams/Meet controllers. |
-| Continuous GPT-Live voice | Partial | One `gpt-live-1` session, `store: false`, audio context, and transcript events. `SMITLINE_VOICE` selects the voice. Meetings delegate hard questions to a Responses backend (`SMITLINE_MEETING_BACKEND_MODEL`), covered by bridge tests; not yet heard in a live meeting. Conversational quality and platform audio reliability still need evaluation. |
+| Continuous GPT-Live voice | Partial | One `gpt-live-1.1` session, `store: false`, audio context, and transcript events. `SMITLINE_VOICE` selects the voice. Meetings delegate hard questions to a Responses backend (`SMITLINE_MEETING_BACKEND_MODEL`), covered by bridge tests; not yet heard in a live meeting. Conversational quality and platform audio reliability still need evaluation. |
 | Meeting AI disclosure | Partial | The participant name ("Smitline AI") and the camera tile's caption ("NAME's AI assistant") show it for as long as it is there; `SMITLINE_MEETING_INTRO=1` adds one spoken hello at the first pause, naming the person it acts for (call brief, then `SMITLINE_OWNER_NAME`) and saying it takes notes. Covered by unit and bridge tests with a fake GPT-Live socket; not yet heard in a live meeting. |
 | Selective speech and mute transport | Partial | GPT-Live-driven participation, virtual audio gating, and public drain/discard of queued playback exist, with automated tests. The platform microphone unmutes once per session and mutes at the end; between replies only the local gate closes. Zoom mute prefers a visible control and falls back to the in-meeting shortcut. When a Zoom host blocks self-unmute, the adapter accepts the host's "Ask to unmute" request (tests with fakes). Cross-platform live acceptance, including that request, is still open. |
 | Local runtime daemon | Implemented | Authenticated loopback HTTP/SSE API owns calls, meetings, events, and supervision. Opt-in server mode accepts long-lived API tokens. |
