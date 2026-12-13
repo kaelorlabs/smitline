@@ -577,7 +577,7 @@ test('status verifies a SignalWire account on its Space and suggests its number'
   assert.equal(account.ok, true);
   assert.match(account.detail, /trial: calls only numbers you bought or verified/);
   // The key is checked against the model the calls use.
-  assert.equal(requests.find(([url]) => url.includes('api.openai.com'))[0], 'https://api.openai.com/v1/models/gpt-live-1');
+  assert.equal(requests.find(([url]) => new URL(url).hostname === 'api.openai.com')[0], 'https://api.openai.com/v1/models/gpt-live-1');
   const accountRequest = requests.find(([url]) => url.includes('/Accounts/1a2b3c4d-0000.json'));
   assert.equal(accountRequest[0], 'https://acme.signalwire.com/api/laml/2010-04-01/Accounts/1a2b3c4d-0000.json');
   assert.equal(accountRequest[1], `Basic ${Buffer.from('1a2b3c4d-0000:PT-secret').toString('base64')}`);
