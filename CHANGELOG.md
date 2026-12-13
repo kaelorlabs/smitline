@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.20 — 2026-12-13
 
 - **Calls and meetings use GPT-Live 1.1.** OpenAI deprecated `gpt-live-1` on 1 December 2026 and shuts it down on 1 June 2027. Its successor, `gpt-live-1.1`, transcribes speech more accurately and keeps a more consistent accent and voice across languages, with the same voices, session events and price ($0.05 a minute). `SMITLINE_VOICE_MODEL=gpt-live-1` keeps the older model until then; any other value is ignored, so every model Smitline uses has a price. Phone calls, meetings joined by link or by phone, and a voice woken after a hold all use the same model. A call's `usage.voiceModel` says which model it used, and its cost prices the voice by it. `smitline setup status` checks the OpenAI key against the model in use.
 
