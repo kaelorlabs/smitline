@@ -208,7 +208,7 @@ def voice_config(brief, settings):
     from phone_prompts import DEFAULT_BACKEND_MODEL
     from runtime_state import DEFAULT_PARTICIPANT_NAME
     from startup_input import context_text, handoff_from_state, handoff_to_session_input
-    from voice_core import PCMU8, session_config
+    from voice_core import PCMU8, live_model, session_config
     owner = brief.on_behalf_of
     name = ' '.join(str(settings.get('SMITLINE_PARTICIPANT_NAME') or '').split())[:80] or DEFAULT_PARTICIPANT_NAME
     guidance = ' '.join(str(settings.get('SMITLINE_MEETING_INSTRUCTIONS') or '').split())[:2000]
@@ -242,7 +242,7 @@ def voice_config(brief, settings):
     }}
     return session_config(instructions=instructions, audio_format=PCMU8,
                           voice=brief.voice or voice_defaults(settings)['meeting'], delegation=delegation,
-                          seed_input=handoff_to_session_input(handoff))
+                          seed_input=handoff_to_session_input(handoff), model=live_model(settings))
 
 
 def idle_leave_seconds(settings):
@@ -299,7 +299,9 @@ class DialInSession(PhoneSession):
         self.judge = LeaveJudge(self.api_key)
 
     def config(self):
-        return voice_config(self.brief, self.settings)
+        config = voice_config(self.brief, self.settings)
+        self.voice_model = config['model']
+        return config
 
     # In the meeting, or waiting to be let in -------------------------------------------------------
 

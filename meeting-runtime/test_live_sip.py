@@ -53,7 +53,7 @@ class SipConfigTests(unittest.TestCase):
         self.assertNotIn('type', session)
         accepted = sip_session(config, accept=True)
         self.assertEqual(accepted['type'], 'live')
-        self.assertEqual(accepted['model'], 'gpt-live-1')
+        self.assertEqual(accepted['model'], 'gpt-live-1.1')
         self.assertEqual(config['audio']['format'], PCMU8)  # the original is untouched
         self.assertNotIn('audio', sip_session(session_config(instructions='x', audio_format=PCMU8)))
 
@@ -108,18 +108,18 @@ class SipClientTests(unittest.IsolatedAsyncioTestCase):
         trunk = {'provider_url': 'sips:sip.example.com:5061',
                  'auth': {'type': 'digest', 'username': 'u', 'password': 'p'},
                  'caller_number': '+14155550100'}
-        session_id = await client.create_outbound({'model': 'gpt-live-1'}, destination='+14155550142',
+        session_id = await client.create_outbound({'model': 'gpt-live-1.1'}, destination='+14155550142',
                                                   trunk=trunk)
         self.assertEqual(session_id, 'live_123')
         self.assertEqual(sent[0], ('POST', 'https://api.openai.com/v1/live/sessions', {
-            'session': {'model': 'gpt-live-1'},
+            'session': {'model': 'gpt-live-1.1'},
             'transport': {'type': 'sip', 'destination': '+14155550142', 'trunk': trunk}}))
-        await client.accept('live_9', {'type': 'live', 'model': 'gpt-live-1'})
+        await client.accept('live_9', {'type': 'live', 'model': 'gpt-live-1.1'})
         await client.reject('live_9', 603)
         await client.refer('live_9', 'tel:+14155550199')
         await client.hangup('live_9')
         self.assertEqual([(m, u.rsplit('/', 1)[-1], b) for m, u, b in sent[1:]], [
-            ('POST', 'accept', {'session': {'type': 'live', 'model': 'gpt-live-1'}}),
+            ('POST', 'accept', {'session': {'type': 'live', 'model': 'gpt-live-1.1'}}),
             ('POST', 'reject', {'status_code': 603}),
             ('POST', 'refer', {'target_uri': 'tel:+14155550199'}),
             ('POST', 'hangup', None),

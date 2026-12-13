@@ -16,7 +16,7 @@ flowchart LR
     Daemon --> Records[Local call records and transcripts]
 ```
 
-Smitline runs as one container, `smitline`, which starts a second container for each meeting, `smitline-meeting-agent-1` from the `smitline-meeting` image: the meeting browser, virtual display, virtual camera, and audio bridge. GPT-Live keeps **one continuous `gpt-live-1` session** per call or meeting (`store: false`). OpenAI GPT-Live is the only voice: it does all the listening and speaking, and hands harder questions to a backend model that knows the brief. See [architecture](architecture.md) for sequence diagrams and [capabilities](capabilities.md) for the Zoom / Teams / Meet matrix.
+Smitline runs as one container, `smitline`, which starts a second container for each meeting, `smitline-meeting-agent-1` from the `smitline-meeting` image: the meeting browser, virtual display, virtual camera, and audio bridge. GPT-Live keeps **one continuous `gpt-live-1.1` session** per call or meeting (`store: false`). OpenAI GPT-Live is the only voice: it does all the listening and speaking, and hands harder questions to a backend model that knows the brief. See [architecture](architecture.md) for sequence diagrams and [capabilities](capabilities.md) for the Zoom / Teams / Meet matrix.
 
 ## Surfaces
 

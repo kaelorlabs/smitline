@@ -282,6 +282,25 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         await self.h.service.shutdown()
         self.temp.cleanup()
 
+    async def test_the_voice_model_is_the_installations_setting(self):
+        # SMITLINE_VOICE_MODEL picks the GPT-Live model of every call (gpt-live-1 until OpenAI
+        # shuts it down on 2027-06-01), and the call's usage says which one it used.
+        self.h.env['SMITLINE_VOICE_MODEL'] = 'gpt-live-1'
+        record, session = await self.h.dial()
+        ws, live, task = await self.h.connect(record, session)
+        self.assertEqual(live.config['model'], 'gpt-live-1')
+        self.assertEqual(self.h.line._usage(session)['voiceModel'], 'gpt-live-1')
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 3)
+        # A model Smitline has no price for is not used: the call keeps the default.
+        self.h.env['SMITLINE_VOICE_MODEL'] = 'gpt-realtime-2.1'
+        with self.assertLogs('colleague.voice', 'WARNING'):
+            record, session = await self.h.dial()
+            ws, live, task = await self.h.connect(record, session)
+        self.assertEqual(live.config['model'], 'gpt-live-1.1')
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 3)
+
     async def test_provider_price_reads_the_finished_call(self):
         self.h.twilio.price = '-0.02100'
         price = await self.h.line.provider_price(lambda kind: {}, {'line': {'providerCallSid': 'CA1'}})
@@ -306,6 +325,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
 
         ws, live, task = await self.h.connect(record, session)
         config = live.config
+        self.assertEqual(config['model'], 'gpt-live-1.1')
         self.assertEqual(config['audio']['format'], {'type': 'audio/pcmu', 'rate': 8000})
         self.assertEqual(config['audio']['output'], {'voice': 'quartz'})
         self.assertEqual(config['delegation']['type'], 'responses')
@@ -346,6 +366,9 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done['status'], 'completed')
         self.assertEqual(done['endReason'], 'hangup')
         self.assertEqual(done['usage']['voiceSeconds'], 33)
+        self.assertEqual(done['usage']['voiceModel'], 'gpt-live-1.1')
+        voice = next(item for item in done['cost']['items'] if item['kind'] == 'voice')
+        self.assertEqual((voice['model'], voice['seconds'], voice['amount']), ('gpt-live-1.1', 33, 0.0275))
         self.assertEqual(done['usage']['phoneSeconds'], 40)
         self.assertEqual(done['usage']['backendTokens'], {'input': 300, 'output': 20})
         self.assertEqual(done['usage']['backendModel'], 'gpt-5.6-terra')
@@ -2032,6 +2055,7 @@ class SipPhoneTests(unittest.IsolatedAsyncioTestCase):
         side = await self.sideband()
         kind, session, destination, trunk = self.client.calls[0]
         self.assertEqual((kind, destination), ('create', '+14155550142'))
+        self.assertEqual(session['model'], 'gpt-live-1.1')
         self.assertNotIn('format', session['audio'])
         self.assertNotIn('type', session)
         self.assertEqual(trunk, {'provider_url': 'sips:acme-openai.dapp.signalwire.com:5061',
@@ -2060,6 +2084,7 @@ class SipPhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(('hangup', 'live_sip_1'), self.client.calls)
         self.assertEqual(done['line']['liveSessionId'], 'live_sip_1')
         self.assertEqual(done['usage']['voiceSeconds'], 21)
+        self.assertEqual(done['usage']['voiceModel'], 'gpt-live-1.1')
         self.assertIn('phoneSeconds', done['usage'])
         self.assertIs(done['result']['disclosureVerified'], True)
         self.assertEqual([line['speaker'] for line in done['result']['transcript']], ['other', 'agent'])

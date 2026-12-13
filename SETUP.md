@@ -93,7 +93,7 @@ This starts a page on `127.0.0.1`, port 8096 (another free port if that one is b
 
 The page works only on this computer and stays available for an hour; run the command again for a new one.
 
-When the user says they are done, run the status again. GPT-Live needs an OpenAI account with billing on a paid API tier; if the status says the key cannot use `gpt-live-1`, tell the user to add billing at platform.openai.com.
+When the user says they are done, run the status again. GPT-Live needs an OpenAI account with billing on a paid API tier; if the status says the key cannot use `gpt-live-1.1`, tell the user to add billing at platform.openai.com.
 
 ### Phone calls: SignalWire (free trial or paid) or Twilio (paid)
 
@@ -203,7 +203,7 @@ Placing calls afterwards: use the `start_call` and `wait_for_call` tools (pass `
 | The console or MCP address does not answer on Docker Desktop | Turn on host networking (Docker Desktop 4.34 or newer, signed in: Settings > Resources > Network), then `docker restart smitline` |
 | `docker run` in Git Bash fails on the socket path | Put `MSYS_NO_PATHCONV=1 ` in front, or write `-v //var/run/docker.sock:/var/run/docker.sock` |
 | `Smitline is not running` | `docker restart smitline`; `docker logs smitline` shows why it stopped |
-| The OpenAI key "cannot use gpt-live-1" | Add billing at platform.openai.com; GPT-Live needs a paid API tier |
+| The OpenAI key "cannot use gpt-live-1.1" | Add billing at platform.openai.com; GPT-Live needs a paid API tier |
 | `The phone provider can reach this computer` fails | Check the network; the container opens a Cloudflare quick tunnel on the first call. On a server set `SMITLINE_PUBLIC_URL` |
 | A call fails with "trial accounts have limited parameter access" | That is a Twilio trial; use SignalWire's free trial, or upgrade the Twilio account |
 | A SignalWire call is refused or fails at once | A trial calls only verified numbers: verify the number in SignalWire (Phone Numbers > Verified Caller IDs), or add $5 of credit to call anyone |

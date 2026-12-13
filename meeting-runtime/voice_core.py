@@ -7,17 +7,26 @@ GPT-Live WebSocket reference.
 import asyncio
 import base64
 import json
+import logging
+import os
 from uuid import uuid4
 
 from startup_input import clip_tokens
 
 
+logger = logging.getLogger('colleague.voice')
+
 LIVE_URL = 'wss://api.openai.com/v1/live/sessions'
-LIVE_MODEL = 'gpt-live-1'
+# The voice model of every call and meeting. OpenAI deprecated gpt-live-1 on 2026-12-01 and shuts
+# it down on 2027-06-01; gpt-live-1.1 takes the same session configuration and events.
+# SMITLINE_VOICE_MODEL picks another of LIVE_MODELS for the whole installation (live_model); each
+# one has a price in call_costs.VOICE_PER_MINUTE.
+LIVE_MODEL = 'gpt-live-1.1'
+LIVE_MODELS = ('gpt-live-1.1', 'gpt-live-1')
 PCM24 = {'type': 'audio/pcm', 'rate': 24000}
 PCMU8 = {'type': 'audio/pcmu', 'rate': 8000}
 DEFAULT_VOICE = 'marin'
-# GPT-Live output voices as documented for gpt-live-1. The text-to-speech API
+# GPT-Live output voices, the same for gpt-live-1.1 and gpt-live-1. The text-to-speech API
 # uses a different list, so these are not interchangeable.
 GPT_LIVE_VOICES = (
     'marin', 'vesper', 'quartz', 'ripple', 'willow', 'stone', 'gleam', 'meridian', 'bossa',
@@ -83,10 +92,24 @@ def gender_instructions(voice):
             'written otherwise.')
 
 
+def live_model(environ=None):
+    """SMITLINE_VOICE_MODEL when it names one of LIVE_MODELS; anything else keeps LIVE_MODEL.
+
+    Only a model Smitline has a price for is used, so every call's cost counts its voice."""
+    env = os.environ if environ is None else environ
+    name = str(env.get('SMITLINE_VOICE_MODEL') or '').strip()
+    if not name:
+        return LIVE_MODEL
+    if name in LIVE_MODELS:
+        return name
+    logger.warning('Ignoring SMITLINE_VOICE_MODEL=%r: not one of %s', name[:40], ', '.join(LIVE_MODELS))
+    return LIVE_MODEL
+
+
 def session_config(*, instructions, audio_format=PCM24, voice=None, delegation=None,
-                   seed_input=None):
+                   seed_input=None, model=LIVE_MODEL):
     config = {
-        'model': LIVE_MODEL,
+        'model': model,
         'store': False,
         'instructions': instructions + gender_instructions(voice),
         'audio': {'format': dict(audio_format)},

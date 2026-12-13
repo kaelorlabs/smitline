@@ -36,7 +36,15 @@ class SessionConfigTests(unittest.TestCase):
             self.assertNotIn(removed, prompt)
         self.assertFalse(config['store'])
         self.assertNotIn('input', config)
-        self.assertEqual(config['model'], 'gpt-live-1')
+        self.assertEqual(config['model'], 'gpt-live-1.1')
+
+    def test_the_voice_model_is_the_installations_setting(self):
+        runtime = RuntimeConfig.from_environ({'SMITLINE_VOICE_MODEL': 'gpt-live-1'})
+        self.assertEqual(runtime.voice_model, 'gpt-live-1')
+        self.assertEqual(build_session_config(runtime)['model'], 'gpt-live-1')
+        with self.assertLogs('colleague.voice', 'WARNING'):
+            unknown = RuntimeConfig.from_environ({'SMITLINE_VOICE_MODEL': 'gpt-live-9'})
+        self.assertEqual(build_session_config(unknown)['model'], 'gpt-live-1.1')
 
     def test_hard_questions_use_responses_delegation(self):
         from phone_prompts import DEFAULT_BACKEND_MODEL

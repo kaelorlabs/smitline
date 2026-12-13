@@ -26,9 +26,11 @@ export const SETTING_KEYS = Object.freeze([
   'SMITLINE_PHONE_AUDIO', 'SMITLINE_SIP_TRUNK_URL', 'SMITLINE_SIP_USERNAME', 'OPENAI_PROJECT_ID',
   'SMITLINE_CALLING_HOURS', 'SMITLINE_MAX_CALLS_PER_NUMBER', 'SMITLINE_MAX_CALLS_PER_HOUR',
   'SMITLINE_ALLOW_PREMIUM_NUMBERS', 'SMITLINE_MEETING_CAMERA_STYLE', 'SMITLINE_MEETING_CAMERA_PACK',
-  'SMITLINE_LISTEN',
+  'SMITLINE_LISTEN', 'SMITLINE_VOICE_MODEL',
 ]);
 export const PHONE_AUDIO_MODES = Object.freeze(['relay', 'sip', 'sip-webhook']);
+/** GPT-Live models, the default first (meeting-runtime/voice_core.py LIVE_MODELS). */
+export const GPT_LIVE_MODELS = Object.freeze(['gpt-live-1.1', 'gpt-live-1']);
 export const CONNECTOR_PASSPHRASE_MIN = 12;
 export const GPT_LIVE_VOICES = Object.freeze([
   'marin', 'vesper', 'quartz', 'ripple', 'willow', 'stone', 'gleam', 'meridian', 'bossa',
@@ -53,6 +55,12 @@ export function signalwireSpace(value) {
   const text = String(value || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(text)) return '';
   return text.includes('.') ? text : `${text}.signalwire.com`;
+}
+
+/** SMITLINE_VOICE_MODEL when it names a GPT-Live model, else the default (voice_core.live_model). */
+export function liveModel(env = process.env) {
+  const chosen = String(env.SMITLINE_VOICE_MODEL || '').trim();
+  return GPT_LIVE_MODELS.includes(chosen) ? chosen : GPT_LIVE_MODELS[0];
 }
 
 /** GPT-Live voices plus any listed in SMITLINE_EXTRA_VOICES (new voices OpenAI adds). */
@@ -155,6 +163,9 @@ export function validateSetting(key, value, { env = process.env } = {}) {
   if (['SMITLINE_VOICE', 'SMITLINE_MEETING_VOICE'].includes(key) && !availableVoices(env).includes(text)) {
     throw new Error(`${key} must be one of: ${availableVoices(env).join(', ')}`);
   }
+  if (key === 'SMITLINE_VOICE_MODEL' && !GPT_LIVE_MODELS.includes(text)) {
+    throw new Error(`SMITLINE_VOICE_MODEL must be one of: ${GPT_LIVE_MODELS.join(', ')}`);
+  }
   if (key === 'SMITLINE_EXTRA_VOICES') {
     const names = text.split(',').map((name) => name.trim()).filter(Boolean);
     if (names.some((name) => !VOICE_NAME.test(name))) throw new Error('SMITLINE_EXTRA_VOICES must be voice names separated by commas');
@@ -246,16 +257,16 @@ function portOpen(port, host = '127.0.0.1') {
   });
 }
 
-async function verifyOpenAi(key, fetchImpl) {
+async function verifyOpenAi(key, fetchImpl, model) {
   try {
-    const response = await fetchImpl('https://api.openai.com/v1/models/gpt-live-1', {
+    const response = await fetchImpl(`https://api.openai.com/v1/models/${model}`, {
       headers: { Authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 200) return { ok: true, detail: 'key works and has GPT-Live access' };
     if (response.status === 401) return { ok: false, detail: 'OpenAI rejected the key', fix: 'smitline setup secrets' };
     if (response.status === 404 || response.status === 403) {
-      return { ok: false, detail: 'the key cannot use gpt-live-1; GPT-Live needs a paid API tier', fix: 'Add billing at platform.openai.com, then rerun smitline setup status' };
+      return { ok: false, detail: `the key cannot use ${model}; GPT-Live needs a paid API tier`, fix: 'Add billing at platform.openai.com, then rerun smitline setup status' };
     }
     return { ok: false, detail: `OpenAI answered ${response.status}` };
   } catch {
@@ -410,7 +421,7 @@ export async function setupStatus({
   }
 
   let openai = { ok: present(env.OPENAI_API_KEY) };
-  if (openai.ok && verify) openai = await verifyOpenAi(env.OPENAI_API_KEY, fetchImpl);
+  if (openai.ok && verify) openai = await verifyOpenAi(env.OPENAI_API_KEY, fetchImpl, liveModel(env));
   checks.push(check('openai_key', 'OpenAI API key with GPT-Live access', openai.ok, {
     detail: openai.detail || (present(env.OPENAI_API_KEY) ? 'saved' : 'missing'),
     ask: 'Please enter your OpenAI API key on the setup page I opened in your browser. Do not paste it into this chat.',

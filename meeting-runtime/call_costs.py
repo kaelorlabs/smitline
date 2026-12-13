@@ -13,12 +13,14 @@ from datetime import datetime, timedelta
 
 from call_result import DEFAULT_SUMMARY_MODEL
 from phone_prompts import DEFAULT_BACKEND_MODEL
+from voice_core import LIVE_MODEL, live_model
 
-PRICES_AS_OF = '2026-11-11'
+PRICES_AS_OF = '2026-12-12'
 CURRENCY = 'USD'
-# GPT-Live bills voice sessions per second at a per-minute rate.
-VOICE_MODEL = 'gpt-live-1'
-VOICE_PER_MINUTE = {'gpt-live-1': 0.05}
+# GPT-Live bills voice sessions per second at a per-minute rate, the same for both models
+# (OpenAI's pricing page, 2026-12-12). Every model in voice_core.LIVE_MODELS has a price here.
+VOICE_MODEL = LIVE_MODEL
+VOICE_PER_MINUTE = {'gpt-live-1.1': 0.05, 'gpt-live-1': 0.05}
 # Text models in USD per million tokens: input, cached input, output.
 TOKEN_PRICES = {
     'gpt-6-astra': (10.00, 1.00, 50.00),
@@ -109,12 +111,16 @@ def _phone_item(record, environ):
     return dict(item, ratePerCall=per_call) if per_call else item
 
 
-def _voice_item(usage):
+def _voice_item(usage, environ):
+    """The voice at its model's price: the model the call recorded (usage.voiceModel), else the
+    one this installation uses. A model without a price is charged as the default model, never
+    left out, since the voice is most of a call's cost."""
     seconds = usage.get('voiceSeconds') or usage.get('usageSeconds') or 0
     if not seconds:
         return None
-    rate = VOICE_PER_MINUTE[VOICE_MODEL]
-    return {'kind': 'voice', 'model': VOICE_MODEL, 'seconds': seconds,
+    model = str(usage.get('voiceModel') or '').strip() or live_model(environ)
+    rate = VOICE_PER_MINUTE.get(model, VOICE_PER_MINUTE[LIVE_MODEL])
+    return {'kind': 'voice', 'model': model, 'seconds': seconds,
             'amount': _money(seconds / 60 * rate), 'source': 'list_price', 'ratePerMinute': rate}
 
 
@@ -147,7 +153,7 @@ def call_cost(record, environ=None):
     # A meeting joined by its dial-in number pays for its phone line too.
     if record.get('channel') == 'phone' or (record.get('line') or {}).get('joinedBy') == 'phone':
         items.append(_phone_item(record, environ))
-    items.append(_voice_item(usage))
+    items.append(_voice_item(usage, environ))
     backend_model = usage.get('backendModel') or environ.get('SMITLINE_PHONE_BACKEND_MODEL') \
         or DEFAULT_BACKEND_MODEL
     items.append(_model_item('backend', usage.get('backendTokens'), backend_model))

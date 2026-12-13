@@ -740,7 +740,7 @@ class VoiceCoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(key, 'sk-test')
             return ws, None
         seen = []
-        async with LiveSession('sk-test', {'model': 'gpt-live-1'}, connect=connect) as live:
+        async with LiveSession('sk-test', {'model': 'gpt-live-1.1'}, connect=connect) as live:
             self.assertEqual(ws.sent[0]['type'], 'session.start')
             self.assertFalse(await live.send_audio(b'\x00\x01'))
             async for event in live.events():

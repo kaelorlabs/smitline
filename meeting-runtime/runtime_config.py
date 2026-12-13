@@ -54,6 +54,8 @@ class RuntimeConfig:
     idle_leave_seconds: int = 600
     # Who the agent is in the meeting when it appears as a pack's character (the pack's persona).
     persona: str = ''
+    # The GPT-Live model (SMITLINE_VOICE_MODEL, voice_core.live_model).
+    voice_model: str = ''
 
     @classmethod
     def from_environ(cls, environ=None):
@@ -69,6 +71,7 @@ class RuntimeConfig:
             raise ValueError('SMITLINE_PARTICIPANT_NAME must contain 1–80 printable characters')
 
         from phone_prompts import DEFAULT_BACKEND_MODEL
+        from voice_core import live_model
         backend_model = (env.get('SMITLINE_MEETING_BACKEND_MODEL') or '').strip()
         if len(backend_model) > 128 or any(ord(char) < 33 for char in backend_model):
             raise ValueError('SMITLINE_MEETING_BACKEND_MODEL must be a model name')
@@ -110,7 +113,8 @@ class RuntimeConfig:
                    web_search=web_search,
                    camera_style=camera_style,
                    camera_pack=camera_pack,
-                   idle_leave_seconds=idle_leave_seconds)
+                   idle_leave_seconds=idle_leave_seconds,
+                   voice_model=live_model(env))
 
 
 def _idle_leave_seconds(value):
