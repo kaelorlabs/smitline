@@ -4,8 +4,11 @@ A meeting machine is deleted after its meeting, and when the browser could not g
 look at the page any more. So while the browser is not in the meeting yet, the bridge notes now and
 then what the page is (describe_page) in the meeting's archive and on /health, and once more when
 joining fails. Only the page's shape is kept: its host, its path with ids taken out, its title,
-the labels of the buttons on it and how many text fields it has. A link's query (a passcode), the
-meeting's id and anything that looks like a number or an email address stay out (ops_log.scrub).
+the labels of the buttons on it and how many text fields it has. The path keeps only the words
+meeting platforms build their paths from (wc, join, meetup-join, ...): a meeting's id or code, a
+personal link's name and a link's query stay out. The page's title stays out too (Meet and Zoom put
+the meeting's name in it), and so does a button label that could name someone (an account's name
+and address), besides anything ops_log.scrub takes out.
 """
 import asyncio
 import re
@@ -19,9 +22,18 @@ READ_SECONDS = 3.0
 MAX_BUTTONS = 12
 MAX_FRAMES = 5
 LABEL_LIMIT = 40
-TITLE_LIMIT = 80
-# Path parts that are ids (digits, or long runs of letters and digits): a meeting's id, a token.
-_ID_PART = re.compile(r'^(?=[^/]*\d)[A-Za-z0-9_-]{5,}$|^\d+$')
+# The words Zoom, Teams, Google Meet and Daily build their pages' paths from, and those of the
+# human checks they show (a captcha in a frame says why a join stopped). Any other part of a path (a
+# meeting's id or code, a personal link's name, a Teams thread) is shown as '…'.
+PATH_WORDS = frozenset({
+    '_', '_#', 'app', 'apps', 'calendar', 'dl', 'error', 'home', 'j', 'join', 'l', 'landing', 'launch',
+    'launcher', 'launcher.html', 'leave', 'login', 'lookup', 'meet', 'meeting', 'meetings', 'meetup-join',
+    'my', 'postattendee', 's', 'signin', 'start', 'v2', 'w', 'wc', 'web', 'webinar',
+    'anchor', 'api', 'api2', 'bframe', 'captcha', 'challenge', 'enterprise', 'hcaptcha', 'recaptcha',
+    'turnstile',
+})
+# A Google Meet code (abc-defg-hij), wherever it shows.
+_MEET_CODE = re.compile(r'\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b')
 
 
 def page_place(url):
@@ -32,8 +44,17 @@ def page_place(url):
         return None
     if not parts.hostname:
         return scrub(url, 60) if url else None
-    path = '/'.join('…' if _ID_PART.match(part) else part for part in parts.path.split('/'))
-    return scrub(f'{parts.hostname}{path}'.rstrip('/'), 120)
+    path = '/'.join(part if not part or part.lower() in PATH_WORDS else '…' for part in parts.path.split('/'))
+    return f'{parts.hostname}{path}'.rstrip('/')[:120]
+
+
+def button_label(label):
+    """A button's label as it may be logged, or None: a label that could name someone (a signed-in
+    account's "Google Account: Name (address)") is left out."""
+    label = scrub(label, LABEL_LIMIT)
+    if not label or any(mark in label for mark in (':', '@', '(', '<email>')):
+        return None
+    return _MEET_CODE.sub('…', label)
 
 
 async def describe_page(page, *, timeout=READ_SECONDS):
@@ -49,10 +70,6 @@ async def describe_page(page, *, timeout=READ_SECONDS):
 
 async def _describe(page):
     shown = {'place': page_place(getattr(page, 'url', None))}
-    try:
-        shown['title'] = scrub(await page.title(), TITLE_LIMIT) or None
-    except Exception:
-        shown['title'] = None
     frames = []
     for frame in list(getattr(page, 'frames', None) or [])[1:MAX_FRAMES + 1]:
         place = page_place(getattr(frame, 'url', None))
@@ -68,7 +85,7 @@ async def _describe(page):
             label = await button.get_attribute('aria-label') or await button.inner_text()
         except Exception:
             continue
-        label = scrub(label, LABEL_LIMIT)
+        label = button_label(label)
         if label and label not in labels:
             labels.append(label)
         if len(labels) >= MAX_BUTTONS:

@@ -213,9 +213,10 @@ The daemon logs to standard output. `SMITLINE_LOG_FORMAT=json` writes one JSON o
 | `call stopped by an unexpected error` | ERROR | `callId`, `owner`, and the traceback |
 | `voice error` | WARNING | `callId`, `code`, `reason` |
 | `no call status from the phone provider` | WARNING | `callId`, `providerStatus`, `askFailed`, `connected` |
-| `meeting stopped before it finished` | WARNING | `meetingId`, `owner`, `stage`, `error`, `joinPage`, `platform` |
+| `meeting stopped before it finished` | WARNING | `meetingId`, `owner`, `stage`, `error`, `joinPage`, `joinRefused`, `platform`, `admissionState` |
+| `watching a meeting failed; ending it` | ERROR | `meetingId`, and the traceback |
 
-Every text is scrubbed before it is logged: phone numbers become `<number>`, email addresses `<email>`, and a link keeps only its scheme and host. Briefs, transcripts and context are never logged. Hooks (below) can read these lines from Python's `logging`: Smitline Cloud's hooks send the warnings and errors on to its own log store.
+Every text is scrubbed before it is logged, libraries' lines included: phone numbers become `<number>`, email addresses `<email>`, keys and tokens `[redacted]`, and a link keeps only its scheme and host. `joinPage` names a page by its host and the fixed words of its path, never a meeting's id, code or title. Briefs, transcripts and context are never logged. Hooks (below) can read these lines from Python's `logging`: Smitline Cloud's hooks send the warnings and errors on to its own log store.
 
 ## Other endpoints
 

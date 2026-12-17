@@ -28,26 +28,43 @@ SEVERITY = {logging.DEBUG: 'DEBUG', logging.INFO: 'INFO', logging.WARNING: 'WARN
 # What scrub() takes out of text before it is logged.
 _EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
 # A link keeps its scheme and host. Its path and query (a meeting's id and passcode, a token) go.
-_URL = re.compile(r'\b((?:https?|wss?)://[^/\s?#"\'<>]+)[^\s"\'<>]*', re.IGNORECASE)
-# Phone numbers as people and providers write them: +15551234567, +1 (555) 123-4567,
-# (555) 123-4567, 555-123-4567, and any run of 7 or more digits (a number without its +, a
-# meeting id). Dates (2026-12-17) and times have shorter groups, and ids such as call-0123abcd are
-# left alone: a run of digits inside a word or right after a hyphen is not taken.
-_PHONE = re.compile(
-    r'\+\d[\d\s().-]{5,}\d'
-    r'|(?<![\w-])\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?![\w-])'
-    r'|(?<![\w-])\d{7,}(?![\w-])')
+_URL = re.compile(r'\b([a-z][a-z0-9+.-]*)://(?:[^/\s?#"\'<>@]*@)?([^/\s?#"\'<>]+)[^\s"\'<>]*', re.IGNORECASE)
+# A link written without its scheme (zoom.us/j/81234567890?pwd=…) keeps its host.
+_BARE_URL = re.compile(r'(?<![\w@./-])((?:[a-z0-9-]+\.)+[a-z]{2,24})/[^\s"\'<>]*', re.IGNORECASE)
+# Keys and tokens: a bearer token, keys by their prefixes (OpenAI, Stripe, Smitline's own), and any
+# run of 40 or more letters and digits. Stripe's object ids (cs_live_…, pi_…) are not keys and stay:
+# they are how a payment is found.
+_SECRET = re.compile(
+    r'(?i:\bbearer\s+\S+)'
+    r'|\b(?:sk|rk|pk|whsec|smo_at|smo_rt|smk)[_-][A-Za-z0-9_-]{8,}'
+    r'|(?<![\w+-])(?!(?:cs|pi|ch|cus|evt|in|txn|re|seti|pm|sub|acct|po|tr|il|ii|price|prod)_)'
+    r'[A-Za-z0-9_+-]{40,}')
+# Phone numbers however they are written: digits with spaces, dots, dashes or parentheses between
+# them, with or without a +: +1 (415) 555-0142, 1-415-555-0142, (415)555-0142, 020 7946 0958,
+# 06 12 34 56 78. A run with 7 digits or more is taken, unless it is a date or an IP address; one
+# right after a letter, a digit, a hyphen, a dot or a colon (call-0123456789abcdef, a time) is not.
+_PHONE_RUN = re.compile(r'(?<![\w.:-])[+(]?\d[\d\s().-]{5,}\d(?![\w-])')
+_NOT_A_PHONE = re.compile(r'\d{4}-\d{2}-\d{2}\b|\d{1,3}(?:\.\d{1,3}){3}$')
+
+
+def _phone(match):
+    text = match.group(0)
+    if sum(char.isdigit() for char in text) < 7 or _NOT_A_PHONE.match(text.lstrip('+(')):
+        return text
+    return '<number>'
 
 
 def scrub(value, limit=TEXT_LIMIT):
-    """Text safe to log: links cut to their host, email addresses and phone numbers replaced,
-    whitespace folded into one line, at most `limit` characters. None stays None."""
+    """Text safe to log: links cut to their host, keys, email addresses and phone numbers
+    replaced, whitespace folded into one line, at most `limit` characters. None stays None."""
     if value is None:
         return None
     text = ' '.join(str(value).split())
-    text = _URL.sub(lambda match: match.group(1) + '/…', text)
+    text = _URL.sub(lambda match: f'{match.group(1)}://{match.group(2)}/…', text)
+    text = _SECRET.sub('[redacted]', text)
     text = _EMAIL.sub('<email>', text)
-    text = _PHONE.sub('<number>', text)
+    text = _BARE_URL.sub(lambda match: match.group(1) + '/…', text)
+    text = _PHONE_RUN.sub(_phone, text)
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
@@ -69,7 +86,8 @@ def event(logger, level, message, *, exc_info=None, **fields):
     traceback (formatted by the formatters below, which scrub it too)."""
     if not logger.isEnabledFor(level):
         return
-    logger.log(level, scrub(message, MESSAGE_LIMIT), exc_info=exc_info,
+    # stacklevel: the line names the function that called event(), not event() itself.
+    logger.log(level, scrub(message, MESSAGE_LIMIT), exc_info=exc_info, stacklevel=2,
                extra={'smitline_fields': {
                    key: clean(value) for key, value in fields.items() if value is not None}})
 
@@ -96,7 +114,9 @@ class JsonFormatter(logging.Formatter):
     which is where Error Reporting looks for one."""
 
     def format(self, record):
-        message = record.getMessage()
+        # Libraries' lines too (asyncio's "Task exception was never retrieved", aiohttp's errors)
+        # can carry a number or a link: every message is scrubbed here, not only event()'s.
+        message = scrub(record.getMessage(), MESSAGE_LIMIT)
         if record.exc_info:
             message = f'{message}\n{traceback_text(record.exc_info)}'
         payload = {
@@ -120,6 +140,9 @@ class TextFormatter(logging.Formatter):
         return traceback_text(exc_info)
 
     def format(self, record):
+        # A copy whose message is scrubbed (the record itself goes on to other handlers as it is).
+        record = logging.makeLogRecord({**record.__dict__, 'msg': scrub(record.getMessage(), MESSAGE_LIMIT),
+                                        'args': None})
         line = super().format(record)
         fields = fields_of(record)
         if fields:
@@ -150,6 +173,8 @@ def configure(environ=None, stream=None):
     root.addHandler(handler)
     level = str(environ.get('SMITLINE_LOG_LEVEL') or 'INFO').strip().upper()
     root.setLevel(level if level in LOG_LEVELS else 'INFO')
-    # aiohttp's access log would print every request with its query string (tokens): never.
-    logging.getLogger('aiohttp.access').setLevel(logging.WARNING)
+    # aiohttp's access log would print every request with its query string (tokens): never. The
+    # HTTP clients print every request they make at INFO: their warnings are enough.
+    for noisy in ('aiohttp.access', 'httpx', 'httpcore', 'openai', 'urllib3', 'websockets'):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     return handler

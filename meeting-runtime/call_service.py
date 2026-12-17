@@ -619,6 +619,7 @@ class CallService:
             # A brief with a field missing or wrong is refused too (the API answers 422 for it):
             # those are the refusals an agent fixes by itself on its next try.
             channel = payload.get('channel') if isinstance(payload, dict) else None
+            channel = channel if isinstance(channel, str) else None
             if isinstance(error, CallError):
                 code, status, reason = error.code, error.status, error.message
             else:
@@ -1799,7 +1800,10 @@ class CallService:
 
     async def _record_usage(self, record):
         """Tell the hooks what a finished call used, with the call's owner."""
-        log_finished(record)
+        try:
+            log_finished(record)
+        except Exception:
+            pass   # a log line never stops the usage that bills the call
         try:
             await maybe_await(self.hooks.record_usage(record['owner'], record, record.get('usage') or {}))
         except Exception:
