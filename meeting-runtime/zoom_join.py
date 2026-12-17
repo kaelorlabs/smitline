@@ -2,12 +2,27 @@ import asyncio
 import re
 from adapters_base import AuthenticationRequired
 
-async def join_zoom(page, url, passcode, stop, stage, participant_name='Smitline AI'):
+# How long Zoom's page may go on showing neither its join form nor any state Smitline knows
+# (a waiting room, a sign-in, an ended meeting) before joining counts as failed. Before this the
+# browser waited the full ten minutes, and the person who asked for the meeting gave up first
+# (2026-12-16: twice, after 2 and 1 minutes, with nothing to say why).
+OPENING_LIMIT_SECONDS = 120
+
+
+class JoinFormMissing(RuntimeError):
+    """Zoom's page never showed the form to join with (name, passcode, Join)."""
+
+
+async def join_zoom(page, url, passcode, stop, stage, participant_name='Smitline AI',
+                    opening_limit=OPENING_LIMIT_SECONDS):
     url = re.sub(r'/j/(\d+)', r'/wc/join/\1', url)
     await page.goto(url, wait_until='domcontentloaded', timeout=60000)
     submitted = False
-    deadline = asyncio.get_running_loop().time() + 600
-    while not stop.is_set() and asyncio.get_running_loop().time() < deadline:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 600
+    opening_since = None   # since when the page has shown nothing Smitline knows
+    while not stop.is_set() and loop.time() < deadline:
+        opening = False
         text = (await page.locator('body').inner_text()).lower()
         if any(s in text for s in ['verify you are human', 'i am not a robot', 'i\'m not a robot']):
             stage('human_verification_required')
@@ -36,6 +51,13 @@ async def join_zoom(page, url, passcode, stop, stage, participant_name='Smitline
                     stage('joining')
             else:
                 stage('opening_meeting')
+                opening = True
+        if not opening:
+            opening_since = None
+        elif opening_since is None:
+            opening_since = loop.time()
+        elif loop.time() - opening_since >= opening_limit:
+            raise JoinFormMissing(f'Zoom never showed its join form in {opening_limit} seconds')
         await asyncio.sleep(1)
     raise RuntimeError('Zoom admission timed out or was stopped')
 

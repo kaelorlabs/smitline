@@ -234,6 +234,11 @@ def build_app(args):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    # Log lines (ops_log.py) in the format and at the level .env or the environment asks for,
+    # set up before anything else so the hooks' and the meetings' lines come out the same way.
+    import ops_log
+    from call_hooks import read_env_file
+    ops_log.configure({**read_env_file(Path(args.root).resolve() / '.env'), **os.environ})
     app, host, port, token_path = build_app(args)
     print(f'daemon listening on {host}:{port}', flush=True)
     print(f'auth token file: {token_path}', flush=True)

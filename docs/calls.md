@@ -202,6 +202,22 @@ Webhook bodies are signed: `X-Smitline-Signature: sha256=<hex HMAC of the raw bo
 - A meeting call that cannot get a meeting container is refused when it is placed, by `POST /v1/calls` and `/v1/calls/check`, rather than accepted and failed a moment later: `409 capacity_exceeded` (the one container is busy, or the pool is full), `409 owner_capacity_exceeded`, `409 meeting_pool_required` or `503 no_free_ports` (see [several meetings at once](#several-meetings-at-once)). The supervisor checks again when the meeting starts, so two calls placed at the same moment for the last place still get one answer each.
 - Long transcripts keep their first 60 and last 340 lines, so the opening (with the disclosure) survives.
 
+## Logs
+
+The daemon logs to standard output. `SMITLINE_LOG_FORMAT=json` writes one JSON object a line, with `severity`, `message`, `time`, `logger` and the line's fields, as Cloud Logging and other log stores read them; the default is plain text (`time LEVEL logger: message key=value ...`). `SMITLINE_LOG_LEVEL` sets the level (default `INFO`). What it logs:
+
+| Line | Level | Fields |
+| --- | --- | --- |
+| `call finished` / `call failed` | INFO / WARNING | `callId`, `owner`, `channel`, `direction`, `status`, `endReason`, `outcome`, `seconds`, `answered`, `error` |
+| `call refused` | INFO | `code`, `httpStatus`, `channel`, `reason`, `missing` (a brief's missing fields) |
+| `call stopped by an unexpected error` | ERROR | `callId`, `owner`, and the traceback |
+| `voice error` | WARNING | `callId`, `code`, `reason` |
+| `no call status from the phone provider` | WARNING | `callId`, `providerStatus`, `askFailed`, `connected` |
+| `meeting stopped before it finished` | WARNING | `meetingId`, `owner`, `stage`, `error`, `joinPage`, `joinRefused`, `platform`, `admissionState` |
+| `watching a meeting failed; ending it` | ERROR | `meetingId`, and the traceback |
+
+Every text is scrubbed before it is logged, libraries' lines included: phone numbers become `<number>`, email addresses `<email>`, keys and tokens `[redacted]`, and a link keeps only its scheme and host. `joinPage` names a page by its host and the fixed words of its path, never a meeting's id, code or title. Briefs, transcripts and context are never logged. Hooks (below) can read these lines from Python's `logging`: Smitline Cloud's hooks send the warnings and errors on to its own log store.
+
 ## Other endpoints
 
 | Endpoint | Purpose |

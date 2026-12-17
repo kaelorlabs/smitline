@@ -12,6 +12,7 @@ import collections
 import json
 import math
 import os
+import logging
 import secrets
 import time
 
@@ -23,6 +24,7 @@ from meeting_lifecycle import (
 )
 from call_hooks import CallRefused
 from call_hooks import LineNotReady as NotReady
+import ops_log
 from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
@@ -44,6 +46,8 @@ from voice_core import (
     PCMU8, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
 )
 
+
+log = logging.getLogger('smitline.phone')
 
 # The provider keeps this much speech buffered, so network jitter does not chop it; a
 # barge-in clears it at once.
@@ -982,6 +986,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         elif kind == 'error':
             error = event.get('error') or {}
             self.ctx.event('call.voice_error', code=error.get('code') or 'live_error')
+            ops_log.event(log, logging.WARNING, 'voice error', callId=self.ctx.call_id,
+                          code=error.get('code') or 'live_error', reason=error.get('message'))
         elif kind == 'session.closed':
             reason = event.get('reason')
             if self._close_reason is not None:
@@ -1126,6 +1132,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
             return  # switched off on purpose (phone_hold.py)
         if self.end_reason is None:
             self.ctx.event('call.voice_error', code='connection_lost')
+            ops_log.event(log, logging.WARNING, 'voice error', callId=self.ctx.call_id,
+                          code='connection_lost')
             self.fail('The voice connection was lost during the call.')
 
     def _transcript(self, event):
@@ -2160,20 +2168,40 @@ class PhoneLine:
                 session.finished.set()
 
     async def _resolve_silent_call(self, session):
-        """No stream and no final status: ask Twilio, then end the call either way."""
+        """No audio stream and no final status in time: ask the phone provider (Twilio or
+        SignalWire) what became of the call, then end it either way. The failure says what the
+        provider answered, since that is what tells a bad number from a gateway nobody reaches."""
         status = None
+        asked = None   # why the provider could not be asked, if it could not
         try:
             status = (await session.twilio.get_call(session.call_sid)).get('status')
-        except Exception:
-            pass
+        except Exception as error:
+            asked = type(error).__name__
         if status in TWILIO_TERMINAL and status != 'failed':
             session.end_reason = session.end_reason or TWILIO_TERMINAL[status]
         elif status == 'in-progress':
-            session.fail('The call was answered, but Twilio could not reach the phone gateway.')
+            session.fail('The call was answered, but the phone provider could not reach the phone '
+                         'gateway.')
             await self._hang_up_remote(session)
-        else:
-            session.fail('Twilio sent no call status; check that the public address works.')
+        elif status == 'failed':
+            # The provider itself gave up on the call (an unreachable or invalid number, or a
+            # carrier that turned it away) and never sent the final status to say so.
+            session.fail('The phone provider could not place the call (status failed). Check the '
+                         'number, then try again.')
+        elif status:
+            session.fail(f'The phone provider still had the call as {status} when it should have '
+                         'connected, and sent no audio; the call was canceled.')
             await self._cancel_remote(session)
+        else:
+            session.fail('The phone provider sent no call status, and asking it failed: check that '
+                         'the public address works.')
+            await self._cancel_remote(session)
+        ctx = getattr(session, 'ctx', None)
+        ops_log.event(log, logging.WARNING, 'no call status from the phone provider',
+                      callId=getattr(ctx, 'call_id', None), providerStatus=status, askFailed=asked,
+                      connected=session.connected.is_set())
+        if ctx is not None:
+            ctx.event('call.provider_status', status=status or 'unknown')
         session.finished.set()
 
     async def _cancel_remote(self, session):

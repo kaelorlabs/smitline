@@ -618,7 +618,8 @@ MEETING_ENV_NOT_IN_THE_POOL = {
 # (meeting_supervisor.ProductionMeetingSupervisor._start_package), never from settings.
 MEETING_ENV_REMOTE = {'SMITLINE_HEALTH_TOKEN', 'SMITLINE_ARCHIVE_GRACE'}
 # Imported by the meeting for constants and types; it never runs their environment reads.
-DAEMON_ONLY_MODULES = {'call_hooks.py', 'call_policy.py'}
+# (ops_log.py: the meeting uses its scrub(); only the daemon sets up logging with configure().)
+DAEMON_ONLY_MODULES = {'call_hooks.py', 'call_policy.py', 'ops_log.py'}
 
 
 def meeting_environment_reads():
