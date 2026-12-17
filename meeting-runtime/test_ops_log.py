@@ -18,7 +18,9 @@ from test_phone import PhoneHarness, FakeLive
 class ScrubTests(unittest.TestCase):
     def test_phone_numbers_in_every_usual_form_are_replaced(self):
         for number in ('+14155550142', '+1 (415) 555-0142', '+44 20 7946 0958', '(415) 555-0142',
-                       '415-555-0142', '415.555.0142', '14155550142', '4155550142'):
+                       '415-555-0142', '415.555.0142', '14155550142', '4155550142', '1-415-555-0142',
+                       '(415)555-0142', '415-5550142', '020 7946 0958', '06 12 34 56 78', '98765 43210',
+                       '4242424242424242'):
             with self.subTest(number=number):
                 text = ops_log.scrub(f'calling {number} now')
                 self.assertEqual(text, 'calling <number> now')
@@ -27,6 +29,19 @@ class ScrubTests(unittest.TestCase):
     def test_ids_dates_times_and_small_numbers_stay(self):
         text = 'call-0123456789abcdef mtg-46922bf7b7844557 at 2026-12-17T00:21:20Z, 120 seconds, 404'
         self.assertEqual(ops_log.scrub(text), text)
+        for kept in ('connect to 10.128.0.5:18100 failed', 'at 2026-12-17 00:21:20.123456 (version 0.3.20)',
+                     'acct_dxdq5hpsntkw took 1500 ms',
+                     'File "/usr/local/lib/python3.12/site-packages/aiohttp/web_urldispatcher.py", line 1234',
+                     'payment cs_live_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6 not credited'):
+            with self.subTest(text=kept):
+                self.assertEqual(ops_log.scrub(kept), kept)
+
+    def test_keys_and_links_without_a_scheme_are_taken_out(self):
+        text = ops_log.scrub('key sk-proj-abcdefghijklmnop sk_live_0123456789abcdef whsec_abcdefghij '
+                             'smo_at_abcdefghijkl Bearer abc.def ' + 'A1b2' * 12 + ' at zoom.us/j/81234567890?pwd=Ab12 '
+                             'and wss://user:secret@api.example.com/v1?token=x and /v1/contacts/+14155550142')
+        self.assertEqual(text, 'key [redacted] [redacted] [redacted] [redacted] [redacted] [redacted] at zoom.us/… '
+                               'and wss://api.example.com/… and /v1/contacts/<number>')
 
     def test_emails_and_links_are_cut(self):
         text = ops_log.scrub('host kim@example.com shared https://us05web.zoom.us/j/81234567890?pwd=abc '
@@ -37,7 +52,7 @@ class ScrubTests(unittest.TestCase):
 
     def test_one_line_and_bounded(self):
         self.assertEqual(ops_log.scrub('a\n  b\tc'), 'a b c')
-        long = ops_log.scrub('x' * 1000)
+        long = ops_log.scrub('word ' * 300)
         self.assertEqual(len(long), ops_log.TEXT_LIMIT)
         self.assertTrue(long.endswith('…'))
         self.assertIsNone(ops_log.scrub(None))
@@ -85,6 +100,29 @@ class FormatTests(unittest.TestCase):
         self.assertIn('\n  File ', line['message'])
         self.assertIn('RuntimeError: could not dial <number>', line['message'])
         self.assertNotIn('555', line['message'])
+
+    def test_a_librarys_own_line_is_scrubbed_too(self):
+        logging.getLogger('asyncio').error('Task exception was never retrieved: dial +14155550142 failed')
+        [line] = self.lines()
+        self.assertEqual(line['message'], 'Task exception was never retrieved: dial <number> failed')
+        stream = io.StringIO()
+        handler = ops_log.configure({}, stream=stream)
+        try:
+            logging.getLogger('asyncio').error('again for +14155550142', exc_info=False)
+            self.assertIn('again for <number>', stream.getvalue())
+            self.assertNotIn('4155550142', stream.getvalue())
+        finally:
+            logging.getLogger().removeHandler(handler)
+            self.handler = ops_log.configure({'SMITLINE_LOG_FORMAT': 'json'}, stream=self.stream)
+
+    def test_a_line_names_the_function_that_logged_it(self):
+        with self.assertLogs('smitline.test', 'INFO') as logs:
+            ops_log.event(self.log, logging.INFO, 'here')
+        self.assertEqual(logs.records[0].funcName, 'test_a_line_names_the_function_that_logged_it')
+
+    def test_http_clients_say_only_their_warnings(self):
+        for name in ('aiohttp.access', 'httpx', 'httpcore', 'openai'):
+            self.assertEqual(logging.getLogger(name).level, logging.WARNING, name)
 
     def test_configure_twice_keeps_one_handler_and_text_is_the_default(self):
         stream = io.StringIO()
@@ -134,6 +172,36 @@ class CallLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('code', refused)
         self.assertNotIn('4155550142', json.dumps(refused))
         self.assertNotIn('Book a table', json.dumps(refused))
+
+    async def test_a_channel_that_is_not_text_is_refused_as_before_not_a_crash(self):
+        for channel in (['phone'], {'kind': 'phone'}):
+            with self.subTest(channel=channel), self.assertLogs('smitline.calls', 'INFO') as logs:
+                with self.assertRaises(ValueError):
+                    await self.h.service.create(brief(channel=channel))
+            [refused] = self.fields(logs, 'call refused')
+            self.assertNotIn('channel', refused)
+
+    async def test_a_log_line_that_fails_never_stops_the_usage(self):
+        import call_service
+        original = call_service.log_finished
+
+        def broken(_record):
+            raise RuntimeError('log broke')
+        call_service.log_finished = broken
+        try:
+            recorded = []
+            self.h.hooks.record_usage = lambda owner, call, usage: recorded.append(call['id'])
+            record = await self.h.service.create(brief())
+            await asyncio.sleep(0)
+            self.h.line.proceed.set()
+            await self.h.service.wait(record['id'], timeout=5, owner='local')
+            for _ in range(50):
+                if recorded:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(recorded, [record['id']])
+        finally:
+            call_service.log_finished = original
 
     async def test_every_finished_call_is_one_line_with_its_shape(self):
         with self.assertLogs('smitline.calls', 'INFO') as logs:
@@ -267,6 +335,25 @@ class MeetingProblemTests(unittest.IsolatedAsyncioTestCase):
                                    'error': 'JoinFormMissing: Zoom never showed its join form in 120 seconds'}])
         self.assertEqual(daemon.forgotten, ['mtg-1'])
 
+    async def test_a_meeting_nobody_let_smitline_into_ends_as_before(self):
+        # The host never admitted it (Zoom's waiting room), or nobody joined its room: like a call
+        # nobody answered, not Smitline failing.
+        for error in ('RuntimeError: Zoom admission timed out or was stopped',
+                      'RuntimeError: Nobody joined the Daily room in time, or it was stopped'):
+            with self.subTest(error=error):
+                daemon = ProblemDaemon({'stage': 'needs_attention', 'admissionState': 'waiting_for_admission',
+                                        'error': error}, ['joining', 'joining', 'ended'])
+                done, events = await self.run_meeting(daemon)
+                self.assertEqual((done['status'], done['endReason']), ('completed', 'meeting_ended'))
+                self.assertEqual(len(events), 1)
+
+    async def test_a_failure_after_being_let_in_is_smitlines(self):
+        daemon = ProblemDaemon({'stage': 'needs_attention', 'admissionState': 'admitted',
+                                'error': 'RuntimeError: Zoom computer audio could not be enabled'},
+                               ['joining', 'joining', 'ended'])
+        done, _events = await self.run_meeting(daemon)
+        self.assertEqual((done['status'], done['endReason']), ('failed', 'error'))
+
     async def test_a_sign_in_the_platform_asked_for_keeps_its_own_explanation(self):
         daemon = ProblemDaemon({'stage': 'authentication_required', 'joinRefused': 'sign_in'},
                                ['joining', 'joining', 'ended'])
@@ -359,7 +446,8 @@ class FakeLocator:
 
 class FakePage:
     def __init__(self, url='https://us05web.zoom.us/wc/join/81234567890?pwd=secret', title='Zoom',
-                 buttons=('Launch Meeting', 'Join from your browser', 'Call +1 415 555 0142', 'hidden'),
+                 buttons=('Launch Meeting', 'Join from your browser', 'Call +1 415 555 0142', 'hidden',
+                          'Google Account: Kim Lee (kim@example.com)', 'Present abc-defg-hij'),
                  frames=('https://us05web.zoom.us/wc/join/81234567890', 'https://www.google.com/recaptcha/api2/anchor?k=1')):
         self.url = url
         self._title = title
@@ -378,17 +466,21 @@ class FakePage:
 
 
 class JoinDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
-    def test_a_place_keeps_host_and_path_without_ids_or_query(self):
+    def test_a_place_keeps_host_and_the_paths_fixed_words_only(self):
         self.assertEqual(page_place('https://us05web.zoom.us/wc/join/81234567890?pwd=abc'), 'us05web.zoom.us/wc/join/…')
         self.assertEqual(page_place('https://app.zoom.us/wc/8a7b6c5d4e/join'), 'app.zoom.us/wc/…/join')
-        self.assertEqual(page_place('https://meet.google.com/abc-defg-hij'), 'meet.google.com/abc-defg-hij')
+        self.assertEqual(page_place('https://zoom.us/my/arunkumar'), 'zoom.us/my/…')
+        self.assertEqual(page_place('https://meet.google.com/abc-defg-hij'), 'meet.google.com/…')
+        self.assertEqual(page_place('https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZjE0%40thread.v2/0'
+                                    '?context=x'), 'teams.microsoft.com/l/meetup-join/…/…')
         self.assertIsNone(page_place(''))
 
     async def test_a_page_is_described_by_its_shape_only(self):
-        shown = await describe_page(FakePage())
+        shown = await describe_page(FakePage(title='Meet – Board review with Kim'))
         self.assertEqual(shown['place'], 'us05web.zoom.us/wc/join/…')
-        self.assertEqual(shown['title'], 'Zoom')
-        self.assertEqual(shown['buttons'], ['Launch Meeting', 'Join from your browser', 'Call <number>'])
+        self.assertNotIn('title', shown)   # Meet and Zoom put the meeting's name in it
+        self.assertEqual(shown['buttons'], ['Launch Meeting', 'Join from your browser', 'Call <number>', 'Present …'])
+        self.assertNotIn('Kim', json.dumps(shown))
         # A frame on the same page is listed too: a join form inside one is invisible to the page.
         self.assertEqual(shown['frames'], ['us05web.zoom.us/wc/join/…', 'www.google.com/recaptcha/api2/anchor'])
         self.assertEqual(shown['textFields'], 1)
@@ -397,15 +489,16 @@ class JoinDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_page_that_cannot_be_read_is_noted_as_such(self):
         class Broken(FakePage):
-            async def title(self):
-                raise RuntimeError('target closed')
-
             def get_by_role(self, role):
                 raise RuntimeError('target closed')
         self.assertEqual(await describe_page(Broken()), {'unreadable': 'RuntimeError'})
 
         class Slow(FakePage):
-            async def title(self):
+            def get_by_role(self, role):
+                return SlowLocator()
+
+        class SlowLocator:
+            async def all(self):
                 await asyncio.sleep(10)
         self.assertEqual(await describe_page(Slow(), timeout=0.01), {'unreadable': 'TimeoutError'})
 

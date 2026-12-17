@@ -205,6 +205,15 @@ def meeting_payload(brief, settings=None):
 NOT_JOINED_STAGES = frozenset({'needs_attention', 'api_error', 'container_exited'})
 
 
+def smitline_could_not_join(problem):
+    """True when a meeting that never went live stopped because Smitline could not get in: it never
+    reached the waiting room, or failed after being let in. A meeting that waited to be let in and
+    was not (the host never admitted it, nobody joined its room) is ordinary, like a call nobody
+    answered, and ends as before."""
+    return (bool(problem) and problem.get('stage') in NOT_JOINED_STAGES
+            and problem.get('admissionState') != 'waiting_for_admission')
+
+
 def not_joined_error(problem):
     """The call's error for a meeting that never got in: the stage, and what went wrong."""
     stage = problem.get('stage')
@@ -398,7 +407,7 @@ class MeetingLine:
             # nothing was said, so the call fails rather than reporting an empty meeting.
             reason, handoff = 'error', None
             error = 'The meeting could not be started. Try again in a few minutes.'
-        elif started is None and problem and problem.get('stage') in NOT_JOINED_STAGES:
+        elif started is None and smitline_could_not_join(problem):
             # It never got in, on a problem the platform did not explain (a sign-in or a closed
             # meeting has its own words, in the handoff's joinRefused): the call fails and says
             # what went wrong, rather than reporting an empty meeting.
