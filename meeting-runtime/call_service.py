@@ -3,6 +3,7 @@ import asyncio
 import collections
 import dataclasses
 from datetime import datetime
+import logging
 import os
 import re
 import time
@@ -23,6 +24,7 @@ from call_requests import (
     clean_block, done_note, late_note, reply_note, retell_note, status_note, told,
 )
 from call_store import TERMINAL, CallNotFound, new_call_id
+import ops_log
 
 
 MAX_WAIT_SECONDS = 300
@@ -89,6 +91,33 @@ SHUTDOWN_GRACE = 5.0
 MAX_NOTE = 1200
 MAX_CARRIED = 10
 MAX_CARRIED_CHARS = 4000
+
+
+log = logging.getLogger('smitline.calls')
+
+
+def call_seconds(record):
+    """How long a finished call lasted, as its usage tells: the line's connected seconds for a
+    phone call, the meeting's for a meeting. None when nothing was measured."""
+    usage = record.get('usage') or {}
+    for key in ('phoneSeconds', 'voiceSeconds'):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return round(value)
+    return None
+
+
+def log_finished(record):
+    """One line per finished call: its shape, never its number, brief or transcript. A failed call
+    is a warning (refusals are ordinary: info), with the reason the record gives."""
+    failed = record.get('status') == 'failed' and record.get('endReason') != 'refused'
+    ops_log.event(log, logging.WARNING if failed else logging.INFO,
+                  'call failed' if failed else 'call finished',
+                  callId=record.get('id'), owner=record.get('owner'), channel=record.get('channel'),
+                  direction=record.get('direction'), status=record.get('status'),
+                  endReason=record.get('endReason'), outcome=(record.get('result') or {}).get('outcome'),
+                  seconds=call_seconds(record), answered=bool(record.get('answeredAt')),
+                  error=record.get('error') or None)
 
 
 class CallError(Exception):
@@ -583,6 +612,24 @@ class CallService:
         return max(0.0, (now - then).total_seconds())
 
     async def create(self, payload, *, request=None):
+        """Start a call, or say why not: each refusal is logged with its code, never the brief."""
+        try:
+            return await self._create(payload, request=request)
+        except (CallError, ValueError) as error:
+            # A brief with a field missing or wrong is refused too (the API answers 422 for it):
+            # those are the refusals an agent fixes by itself on its next try.
+            channel = payload.get('channel') if isinstance(payload, dict) else None
+            if isinstance(error, CallError):
+                code, status, reason = error.code, error.status, error.message
+            else:
+                code = 'brief_incomplete' if isinstance(error, BriefIncomplete) else 'invalid_brief'
+                status, reason = 422, str(error)
+            ops_log.event(log, logging.INFO, 'call refused', code=code, httpStatus=status,
+                          channel=channel if channel in self.lines else None, reason=reason,
+                          missing=list(getattr(error, 'missing', ())) or None)
+            raise
+
+    async def _create(self, payload, *, request=None):
         owner = await self.owner_for(request)
         brief, corrected = await self._brief(owner, payload)
         line = self.lines.get(brief.channel)
@@ -706,6 +753,9 @@ class CallService:
                 self._contexts.pop(context.call_id, None)
             raise
         except Exception as error:
+            # Nothing in the line expected it: its traceback is the only way to find out why.
+            ops_log.event(log, logging.ERROR, 'call stopped by an unexpected error', exc_info=True,
+                          callId=context.call_id, owner=context.owner)
             await context.finish('error', error=f'{type(error).__name__}: {str(error)[:200]}')
 
     def active_count(self, *, direction=None, owner=None):
@@ -1749,6 +1799,7 @@ class CallService:
 
     async def _record_usage(self, record):
         """Tell the hooks what a finished call used, with the call's owner."""
+        log_finished(record)
         try:
             await maybe_await(self.hooks.record_usage(record['owner'], record, record.get('usage') or {}))
         except Exception:

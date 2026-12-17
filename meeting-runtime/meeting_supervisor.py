@@ -2,11 +2,13 @@
 from pathlib import Path
 import asyncio
 import json
+import logging
 import os
 import secrets
 
 from meeting_finalizer import MeetingFinalizer, archive_dir, load_finalization
 from meeting_lifecycle import AGENT_ENDINGS
+import ops_log
 from runtime_state import (
     POOL_ACTIVE_DIR, active_meeting_path, control_root, ensure_private_dir, meeting_state_path,
     pool_claim_path, read_json, state_from_session, viewer_token_path, write_private_file,
@@ -37,6 +39,7 @@ DEFAULT_POOL_PORTS = (18100, 18399)
 MEETING_POOL_REQUIRED = ('Meetings for other owners need the meeting pool: set SMITLINE_MAX_MEETINGS '
                          'to 2 or more.')
 SERVICE = 'meeting-agent'
+log = logging.getLogger('smitline.meetings')
 CODE_ROOT = Path(__file__).resolve().parent.parent
 # The folders the container mounts: Docker would create a missing bind-mount source as root, and
 # refuses to mount a missing subpath of the data volume.
@@ -820,6 +823,7 @@ class ProductionMeetingSupervisor:
                             # It exited before saying it left: the end it reported stands.
                             await self._finish(session, ended['health'])
                         else:
+                            self._note_problem(session, {'stage': 'container_exited'})
                             await self._complete_handoff(session, 'container_exited', partial=True)
                         return
                     if not self.remote:
@@ -834,8 +838,8 @@ class ProductionMeetingSupervisor:
             # Nobody expected it, so the meeting can no longer be watched. Left alone it stayed
             # live, kept its seat (and its machine) and counted billed time until maxMinutes:
             # end it now, with what it has.
-            print(f'meeting {session.id}: watching it failed ({type(error).__name__}); ending it',
-                  flush=True)
+            ops_log.event(log, logging.ERROR, 'watching a meeting failed; ending it', exc_info=True,
+                          meetingId=session.id)
             try:
                 await self._complete_handoff(session, 'watch_failed', partial=True)
             except Exception as failure:
@@ -889,10 +893,31 @@ class ProductionMeetingSupervisor:
     async def _finish(self, session, health):
         """The handoff of a meeting that reported its end in `health`."""
         stage = health.get('stage')
+        if stage not in COMPLETE_REASONS:
+            self._note_problem(session, health)
         reason = stage
         if stage in COMPLETE_REASONS and health.get('endReason') in AGENT_ENDINGS:
             reason = health['endReason']  # the agent left: why, not just that it ended
         await self._complete_handoff(session, reason, partial=stage not in COMPLETE_REASONS)
+
+    def _note_problem(self, session, health):
+        """A meeting that stopped before it finished: log what its last /health said (the stage,
+        the error, the page the browser was stuck on) and keep it for its call (the meeting line
+        reads it through the daemon)."""
+        problem = {key: health.get(key) for key in ('stage', 'error', 'joinPage', 'joinRefused',
+                                                    'platform', 'admissionState')
+                   if health.get(key)}
+        problem['error'] = ops_log.scrub(problem.get('error')) or None
+        problem = {key: value for key, value in problem.items() if value}
+        ops_log.event(log, logging.WARNING, 'meeting stopped before it finished',
+                      meetingId=getattr(session, 'id', None), owner=getattr(session, 'owner', None),
+                      **problem)
+        note = getattr(self.daemon, 'note_problem', None)
+        if note is not None:
+            try:
+                note(session.id, ops_log.clean(problem))
+            except Exception:
+                pass
 
     def _container_url(self, meeting_id, path):
         url = getattr(self.health, 'url', None)

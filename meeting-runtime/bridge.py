@@ -24,6 +24,7 @@ from voice_core import (LIVE_MODEL, append_event, backend_usage_from, function_c
 import call_requests
 from meeting_control import ArchiveDoor, MeetingControl, add_routes, archive_grace, health_route
 from meeting_connection import joined_meeting
+from ops_log import scrub
 from meeting_input import InputMonitor
 from meeting_view import start_meeting_view
 from meeting_intro import (
@@ -71,13 +72,24 @@ def _sync_presence():
         presence.sync()
 
 
+# The stages a meeting stops on when something went wrong: their archive event says what.
+PROBLEM_STAGES = frozenset({'needs_attention', 'api_error', 'authentication_required'})
+
+
 def stage(value):
     if state['stage'] != value:
         state['stage'] = value
         if value in ('joining', 'waiting_for_admission', 'admitted', 'authentication_required'):
             state['admissionState'] = value
         if record:
-            record.event('stage', stage=value)
+            problem = {}
+            if value in PROBLEM_STAGES:
+                # What went wrong and, before the browser got in, what the page showed: the
+                # meeting's machine is gone soon, and this is all that tells why later.
+                problem = {key: item for key, item in (
+                    ('error', scrub(state.get('error')) or None), ('code', state.get('api_error')),
+                    ('page', state.get('joinPage'))) if item}
+            record.event('stage', stage=value, **problem)
         print(value, flush=True)
     if presence is not None:
         presence.sync()
@@ -827,7 +839,8 @@ async def main():
                 await speaker.read()
         drain_task = asyncio.create_task(drain())
         try:
-            async with joined_meeting(url, runtime.participant_name, os.environ.get('MEETING_PASSCODE', ''), env, stop, stage, state, camera_feed=camera_feed) as (page, adapter):
+            async with joined_meeting(url, runtime.participant_name, os.environ.get('MEETING_PASSCODE', ''), env, stop, stage, state, camera_feed=camera_feed,
+                                      note=record.event if record else None) as (page, adapter):
                 state['admissionState'] = 'admitted'
                 await apply_platform_camera(
                     adapter,
@@ -896,6 +909,7 @@ def close_record(runtime):
         usage=usage,
         end_reason=state.get('endReason') or state.get('stage'),
         stage=state.get('stage'),
+        error=state.get('error') if state.get('stage') in PROBLEM_STAGES else None,
     )
     archive = state.get('archive')
     if isinstance(archive, dict):

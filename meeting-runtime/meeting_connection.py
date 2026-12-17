@@ -1,15 +1,32 @@
 """Guest-first browser ownership with a single, explicit account retry."""
+import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from adapters import create_adapter
 from adapters_base import AuthenticationRequired, leave_meeting
+from join_diagnostics import describe_page, watch_join
 from joinly.providers.browser.browser_session import BrowserSession
+
+
+async def join_noting(adapter, page, url, name, passcode, state, note=None):
+    """adapter.join, noting what the page shows while it waits (join_diagnostics.watch_join) and
+    once more when it fails (state['joinPage'], kept for the stage event that follows)."""
+    watcher = asyncio.create_task(watch_join(page, state, note), name='join_watch')
+    try:
+        await adapter.join(url, name, passcode)
+    except Exception:
+        state['joinPage'] = await describe_page(page)
+        raise
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+    state.pop('joinPage', None)
 
 @asynccontextmanager
 async def joined_meeting(url, name, passcode, env, stop, stage, state,
                          profile_root=Path('/meeting-runtime/profiles'),
                          browser_factory=BrowserSession, adapter_factory=create_adapter,
-                         camera_feed=None):
+                         camera_feed=None, note=None):
     async with AsyncExitStack() as stack:
         guest_env = {k: v for k, v in env.items() if k != 'JOINLY_BROWSER_PROFILE_DIR'}
         browser = await stack.enter_async_context(browser_factory(env=guest_env))
@@ -24,7 +41,7 @@ async def joined_meeting(url, name, passcode, env, stop, stage, state,
         state['capabilities'] = adapter.capabilities.public()
         state['authenticationState'] = 'guest'
         try:
-            await adapter.join(url, name, passcode)
+            await join_noting(adapter, page, url, name, passcode, state, note)
         except AuthenticationRequired:
             profile = adapter.signed_in_profile
             marker, directory = profile if profile else (None, None)
@@ -44,7 +61,7 @@ async def joined_meeting(url, name, passcode, env, stop, stage, state,
             adapter = adapter_factory(url, page, stop, stage)
             state['authenticationState'] = 'signed_in'
             try:
-                await adapter.join(url, name, passcode)
+                await join_noting(adapter, page, url, name, passcode, state, note)
             except AuthenticationRequired:
                 state['authenticationState'] = 'required'
                 raise
