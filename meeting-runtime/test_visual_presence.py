@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,17 @@ class AvatarTests(unittest.TestCase):
             encode_avatar_bytes(PNG + b'x' * (AVATAR_MAX_BYTES + 1))
         with self.assertRaises(ValueError):
             encode_avatar_bytes(b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>')
+        for markup in (b'<svg/onload="x">', b'<svg\nONCLICK ="x">', b'<a xlink:onclick="x"/>',
+                       b'<g a="1"onmouseover="x"/>', b'<svg data-onload="x"/>'):
+            with self.subTest(markup=markup), self.assertRaises(ValueError):
+                encode_avatar_bytes(b'<svg xmlns="http://www.w3.org/2000/svg">' + markup)
+        safe = b'<svg xmlns="http://www.w3.org/2000/svg" version="1.1"><text>Montserrat</text></svg>'
+        self.assertTrue(encode_avatar_bytes(safe).startswith('data:image/svg+xml,'))
+        started = time.monotonic()
+        long_text = b'<svg xmlns="http://www.w3.org/2000/svg"><text>'
+        long_text += b'on' * ((AVATAR_MAX_BYTES - len(long_text) - 20) // 2) + b'</text></svg>'
+        self.assertTrue(encode_avatar_bytes(long_text).startswith('data:image/svg+xml,'))
+        self.assertLess(time.monotonic() - started, 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'mark.png'
             path.write_bytes(PNG)
