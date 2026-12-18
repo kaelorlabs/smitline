@@ -26,8 +26,9 @@ def field_tokens(name):
     for piece in re.split(r'[^A-Za-z0-9]+', name):
         if not piece:
             continue
-        split_camel = re.sub(r'([a-z0-9])([A-Z])', r'\1\n\2', piece)
-        split_camel = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1\n\2', split_camel)
+        # Lookarounds test a few characters at each place, so long names stay linear.
+        split_camel = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '\n', piece)
+        split_camel = re.sub(r'(?<=[A-Z])(?=[A-Z][a-z])', '\n', split_camel)
         tokens.extend(part.lower() for part in split_camel.split('\n') if part)
     return tokens
 
