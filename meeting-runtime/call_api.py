@@ -9,6 +9,7 @@ from call_brief import CHANNELS, TASK_ID, BriefIncomplete, available_voices, nor
 from call_service import CallError
 from call_store import TERMINAL, CallNotFound
 from listening import ndjson
+from schema_validation import name_list
 
 
 OPENAPI_PATH = Path(__file__).with_name('openapi.json')
@@ -122,7 +123,7 @@ def register_call_routes(app, service, *, read_json, public_json, sse_poll_inter
             return _error(422, 'invalid_request', 'a reply is an object')
         extra = set(payload) - {'type', 'text', 'announce', 'ok', 'details'}
         if extra:
-            return _error(422, 'invalid_request', 'unknown fields: ' + ', '.join(sorted(extra)))
+            return _error(422, 'invalid_request', 'unknown fields: ' + name_list(extra))
         if payload.get('type') not in ('status', 'done'):
             return _error(422, 'invalid_request', 'type must be status or done')
         if not isinstance(payload.get('text'), str):
@@ -148,7 +149,7 @@ def register_call_routes(app, service, *, read_json, public_json, sse_poll_inter
         payload = await read_json(request)
         extra = set(payload) - {'text', 'silent'}
         if extra:
-            return _error(422, 'invalid_request', 'unknown fields: ' + ', '.join(sorted(extra)))
+            return _error(422, 'invalid_request', 'unknown fields: ' + name_list(extra))
         if not isinstance(payload.get('silent', False), bool):
             return _error(422, 'invalid_request', 'silent must be true or false')
         result = await service.instruct(request.match_info['callId'], payload.get('text'),

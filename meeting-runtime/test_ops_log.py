@@ -5,6 +5,7 @@ import json
 import logging
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -57,6 +58,35 @@ class ScrubTests(unittest.TestCase):
         self.assertEqual(len(long), ops_log.TEXT_LIMIT)
         self.assertTrue(long.endswith('…'))
         self.assertIsNone(ops_log.scrub(None))
+
+    def test_numbers_beside_dates_hyphens_and_letters(self):
+        for text, kept in (
+                ('2026-12-20 415-555-0142', '2026-12-20 <number>'),
+                ('from 2026-12-20 to (2026-12-21) 4155550142.', 'from 2026-12-20 to (2026-12-21) <number>.'),
+                ('415-555-0142-415-555-0143', '<number>'),
+                ('415.555.0142 415.555.0143 415.555.0144 415.555.0145', '<number>'),
+                ('4155550142 99abc', '<number> 99abc'),
+                ('10.128.0.5 and 4155550142abc', '10.128.0.5 and 4155550142abc')):
+            with self.subTest(text=text):
+                self.assertEqual(ops_log.scrub(text), kept)
+
+    def test_any_text_is_cleaned_quickly(self):
+        # A refused brief's error repeats what the client sent, and the daemon cleans it on the loop
+        # that carries every call's sound: 40 KB of "a.a.a." took twelve seconds.
+        for unit in ('a.', 'a', 'a-', 'a@', 'a@a.', 'a://', '(1-', '1-', '1 ', '1(', 'a.\n', 'bearer '):
+            with self.subTest(unit=unit):
+                text = (unit * 262144)[:262144]
+                began = time.perf_counter()
+                ops_log.scrub(text)
+                try:
+                    raise ValueError(text)
+                except ValueError:
+                    self.assertLessEqual(len(ops_log.traceback_text(sys.exc_info())), ops_log.TRACEBACK_LIMIT)
+                self.assertLess(time.perf_counter() - began, 1)
+
+    def test_a_long_text_is_read_up_to_a_whole_word(self):
+        text = 'https://zoom.us/' + 'j' * (ops_log.READ_LIMIT - 30) + ' sk-abcdefghijklmnopqrstuvwxyz'
+        self.assertEqual(ops_log.scrub(text), 'https://zoom.us/…')
 
     def test_clean_reaches_into_short_structures(self):
         cleaned = ops_log.clean({'page': {'title': 'Call +14155550142', 'buttons': ['Join', 'kim@x.io']},
@@ -173,6 +203,17 @@ class CallLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('code', refused)
         self.assertNotIn('4155550142', json.dumps(refused))
         self.assertNotIn('Book a table', json.dumps(refused))
+
+    async def test_a_brief_with_huge_field_names_is_refused_in_a_few_words(self):
+        for extra, said in (({'a.' * 100000: 1}, 'a.a.'), ({f'field{n}': n for n in range(9000)}, 'and 8990 more')):
+            with self.subTest(fields=len(extra)), self.assertLogs('smitline', 'INFO') as logs:
+                began = time.perf_counter()
+                with self.assertRaises(ValueError) as refused:
+                    await self.h.service.create({**brief(), **extra})
+                self.assertLess(time.perf_counter() - began, 1)
+                self.assertIn(said, str(refused.exception))
+                self.assertLess(len(str(refused.exception)), 800)
+            self.assertEqual(len(self.fields(logs, 'call refused')), 1)
 
     async def test_a_channel_that_is_not_text_is_refused_as_before_not_a_crash(self):
         for channel in (['phone'], {'kind': 'phone'}):

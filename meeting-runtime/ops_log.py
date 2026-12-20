@@ -22,13 +22,18 @@ LOG_LEVELS = ('DEBUG', 'INFO', 'WARNING', 'ERROR')
 TEXT_LIMIT = 300
 MESSAGE_LIMIT = 500
 TRACEBACK_LIMIT = 8000
+# How much of a text is read at all: a message can repeat what a client sent, up to a whole request,
+# and cleaning runs on the event loop that carries every call's sound.
+READ_LIMIT = 4000
 SEVERITY = {logging.DEBUG: 'DEBUG', logging.INFO: 'INFO', logging.WARNING: 'WARNING',
             logging.ERROR: 'ERROR', logging.CRITICAL: 'CRITICAL'}
 
 # What scrub() takes out of text before it is logged.
-_EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
+# Each pattern takes time in step with the text's length, whatever the text: what comes before an @ or
+# a :// is bounded, so a long run without one is not read again from each of its characters.
+_EMAIL = re.compile(r'[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+')
 # A link keeps its scheme and host. Its path and query (a meeting's id and passcode, a token) go.
-_URL = re.compile(r'\b([a-z][a-z0-9+.-]*)://(?:[^/\s?#"\'<>@]*@)?([^/\s?#"\'<>]+)[^\s"\'<>]*', re.IGNORECASE)
+_URL = re.compile(r'\b([a-z][a-z0-9+.-]{0,30})://(?:[^/\s?#"\'<>@]*@)?([^/\s?#"\'<>]+)[^\s"\'<>]*', re.IGNORECASE)
 # A link written without its scheme (zoom.us/j/81234567890?pwd=…) keeps its host.
 _BARE_URL = re.compile(r'(?<![\w@./-])((?:[a-z0-9-]+\.)+[a-z]{2,24})/[^\s"\'<>]*', re.IGNORECASE)
 # Keys and tokens: a bearer token, keys by their prefixes (OpenAI, Stripe, Smitline's own), and any
@@ -41,25 +46,38 @@ _SECRET = re.compile(
     r'[A-Za-z0-9_+-]{40,}')
 # Phone numbers however they are written: digits with spaces, dots, dashes or parentheses between
 # them, with or without a +: +1 (415) 555-0142, 1-415-555-0142, (415)555-0142, 020 7946 0958,
-# 06 12 34 56 78. A run with 7 digits or more is taken, unless it is a date or an IP address; one
-# right after a letter, a digit, a hyphen, a dot or a colon (call-0123456789abcdef, a time) is not.
-_PHONE_RUN = re.compile(r'(?<![\w.:-])[+(]?\d[\d\s().-]{5,}\d(?![\w-])')
-_NOT_A_PHONE = re.compile(r'\d{4}-\d{2}-\d{2}\b|\d{1,3}(?:\.\d{1,3}){3}$')
+# 06 12 34 56 78. A run with 7 digits or more is taken, unless it is an IP address, and without the
+# dates it starts with; one right after a letter, a digit, a hyphen, a dot or a colon
+# (call-0123456789abcdef, a time) is not.
+_PHONE_RUN = re.compile(r'(?<![\w.:-])[+(]?\d[\d\s().-]*')
+_DATES = re.compile(r'[+(]?(?:\d{4}-\d{2}-\d{2}\b[\s().-]*)+')
+_IP_ADDRESS = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}')
 
 
 def _phone(match):
-    text = match.group(0)
-    if sum(char.isdigit() for char in text) < 7 or _NOT_A_PHONE.match(text.lstrip('+(')):
-        return text
-    return '<number>'
+    run, after = match.group(0), match.string[match.end():match.end() + 1]
+    # The number ends at the run's last digit that no letter, digit, underscore or hyphen follows.
+    end = len(run)
+    while end and not (run[end - 1].isdigit() and not re.match(r'[\w-]', run[end:end + 1] or after)):
+        end -= 1
+    dates = _DATES.match(run, 0, end)
+    start = dates.end() if dates else 0
+    number = run[start:end]
+    if sum(char.isdigit() for char in number) < 7 or _IP_ADDRESS.fullmatch(number.lstrip('+(')):
+        return run
+    return run[:start] + '<number>' + run[end:]
 
 
 def scrub(value, limit=TEXT_LIMIT):
     """Text safe to log: links cut to their host, keys, email addresses and phone numbers
-    replaced, whitespace folded into one line, at most `limit` characters. None stays None."""
+    replaced, whitespace folded into one line, at most `limit` characters. None stays None. Only
+    the start of a very long text is read (READ_LIMIT), up to its last whole word."""
     if value is None:
         return None
-    text = ' '.join(str(value).split())
+    text = str(value)
+    if len(text) > READ_LIMIT:
+        text = text[:READ_LIMIT].rpartition(' ')[0] or text[:READ_LIMIT]
+    text = ' '.join(text.split())
     text = _URL.sub(lambda match: f'{match.group(1)}://{match.group(2)}/…', text)
     text = _SECRET.sub('[redacted]', text)
     text = _EMAIL.sub('<email>', text)
@@ -96,7 +114,10 @@ def traceback_text(exc_info):
     """An exception's traceback, each line scrubbed like any other text (the exception's own
     message can carry a number or a link), at most TRACEBACK_LIMIT characters from its end, where
     the exception is."""
-    lines = ''.join(traceback.format_exception(*exc_info)).rstrip().split('\n')
+    text = ''.join(traceback.format_exception(*exc_info)).rstrip()
+    lines = text[-4 * TRACEBACK_LIMIT:].split('\n')
+    if len(text) > 4 * TRACEBACK_LIMIT:
+        lines[0] = '…'  # cut somewhere: what is left of it may be half a number
     text = '\n'.join(line[:len(line) - len(line.lstrip())] + scrub(line, MESSAGE_LIMIT)
                      if line.strip() else '' for line in lines)
     return text if len(text) <= TRACEBACK_LIMIT else '…' + text[-(TRACEBACK_LIMIT - 1):]
