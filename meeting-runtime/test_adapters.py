@@ -27,6 +27,7 @@ class UrlTests(unittest.TestCase):
     def test_rejects_unsafe_and_unsupported(self):
         for url in (
             'http://zoom.us/j/123', 'https://zoom.us.evil.com/j/123',
+            'https://notzoom.us/j/123', 'https://a.b.zoom.us/j/123', 'https://' + 'a-' * 32 + '.zoom.us/j/123',
             'https://teams.microsoft.com.evil.org/meet/123', 'https://teams.microsoft.us/meet/123',
             'https://user:password@zoom.us/j/123', 'https://zoom.us:8443/j/123',
             'https://meet.google.com/abc', 'https://zoom.us/j/123/evil',

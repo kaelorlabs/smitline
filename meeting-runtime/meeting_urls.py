@@ -4,6 +4,8 @@ from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 INVITE_ERROR = 'Use a supported HTTPS Zoom, Teams, Google Meet, or Daily meeting invite.'
 MEET_CODE = re.compile(r'^/[a-z]{3}-[a-z]{4}-[a-z]{3}/?$', re.I)
+# Zoom's own site, or an account's: us05web.zoom.us, acme.zoom.us.
+ZOOM_HOST = re.compile(r'(?:[a-z0-9-]{1,63}\.)?zoom\.us')
 # A Zoom invite (/j/<id>), or the address of its web client, which people copy from the browser.
 ZOOM_PATH = re.compile(r'/(?:j/|wc/(?:join/)?)([0-9]+)(?:/(?:join|start))?/?')
 # Zoom's own passcodes are at most 10 characters; the one in an invite link (pwd=) is a longer code.
@@ -21,7 +23,7 @@ def platform_for_url(value):
         if url.scheme != 'https' or url.username or url.password or url.port not in (None, 443):
             raise ValueError()
         host = url.hostname or ''
-        if re.fullmatch(r'(?:[a-z0-9-]+\.)?zoom\.us', host) and ZOOM_PATH.fullmatch(url.path):
+        if ZOOM_HOST.fullmatch(host) and ZOOM_PATH.fullmatch(url.path):
             return 'zoom'
         if host in ('teams.microsoft.com', 'teams.live.com') and re.match(r'^/(?:l/meetup-join/[^/]+|meet/[^/]+)', url.path):
             return 'teams'
