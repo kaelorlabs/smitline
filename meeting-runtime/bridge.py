@@ -30,7 +30,7 @@ from meeting_view import start_meeting_view
 from meeting_intro import (
     addressing_instructions, camera_caption, identity_instructions, introduce, intro_instructions,
     others_in, participants_note, speaker_note)
-from adapters_base import AuthenticationRequired, join_refusal, leave_meeting
+from adapters_base import join_refusal, leave_meeting
 from meeting_urls import platform_for_url
 from participation import Participation
 from presence_pack import load_presence_pack
@@ -842,6 +842,10 @@ async def main():
             async with joined_meeting(url, runtime.participant_name, os.environ.get('MEETING_PASSCODE', ''), env, stop, stage, state, camera_feed=camera_feed,
                                       note=record.event if record else None) as (page, adapter):
                 state['admissionState'] = 'admitted'
+                # Sound first: a meeting can do without the camera, and the microphone is open
+                # until it is muted here.
+                stage('connecting_audio')
+                await adapter.connect_audio()
                 await apply_platform_camera(
                     adapter,
                     enabled=runtime.camera_enabled,
@@ -849,16 +853,14 @@ async def main():
                     state=state,
                 )
                 presence.sync()
-                stage('connecting_audio')
-                await adapter.connect_audio()
                 state['chatAvailable'] = await adapter.chat_available()
                 drain_task.cancel()
                 await asyncio.gather(drain_task, return_exceptions=True)
                 await run_voice(speaker, camera_feed.audio_writer, page, api_key, runtime, adapter, meeting_state)
         except Exception as exc:
             state['error'] = type(exc).__name__ + ': ' + str(exc).split('Call log:')[0][:300]
-            note_join_refused(exc)
-            stage('authentication_required' if isinstance(exc, AuthenticationRequired) else 'needs_attention')
+            # authentication_required: the platform kept the browser out, however it did (joinRefused).
+            stage('authentication_required' if note_join_refused(exc) else 'needs_attention')
             print(state['error'], flush=True)
             if archive_grace(os.environ):
                 close_record(runtime)  # a daemon elsewhere fetches it before stopping this one

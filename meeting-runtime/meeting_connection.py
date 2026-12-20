@@ -1,10 +1,11 @@
 """Guest-first browser ownership with a single, explicit account retry."""
 import asyncio
+import contextlib
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from adapters import create_adapter
 from adapters_base import AuthenticationRequired, leave_meeting
-from join_diagnostics import describe_page, watch_join
+from join_diagnostics import describe_page, page_says, watch_join
 from joinly.providers.browser.browser_session import BrowserSession
 
 
@@ -16,6 +17,9 @@ async def join_noting(adapter, page, url, name, passcode, state, note=None):
         await adapter.join(url, name, passcode)
     except Exception:
         state['joinPage'] = await describe_page(page)
+        if note is not None:
+            with contextlib.suppress(Exception):
+                note('join_failed', stage=state.get('stage'), says=await page_says(page))
         raise
     finally:
         watcher.cancel()

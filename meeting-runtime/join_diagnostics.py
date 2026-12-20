@@ -9,6 +9,9 @@ meeting platforms build their paths from (wc, join, meetup-join, ...): a meeting
 personal link's name and a link's query stay out. The page's title stays out too (Meet and Zoom put
 the meeting's name in it), and so does a button label that could name someone (an account's name
 and address), besides anything ops_log.scrub takes out.
+
+What the page says (page_says) goes into the meeting's own archive alone, where its transcript would
+be: never on /health, so never in a log. It is what tells a page Smitline does not know yet.
 """
 import asyncio
 import re
@@ -21,6 +24,7 @@ JOIN_NOTE_SECONDS = 30.0
 READ_SECONDS = 3.0
 MAX_BUTTONS = 12
 MAX_FRAMES = 5
+SAYS_LIMIT = 300
 LABEL_LIMIT = 40
 # The words Zoom, Teams, Google Meet and Daily build their pages' paths from, and those of the
 # human checks they show (a captcha in a frame says why a join stopped). Any other part of a path (a
@@ -101,6 +105,17 @@ async def _describe(page):
     return {key: value for key, value in shown.items() if value is not None}
 
 
+async def page_says(page, *, timeout=READ_SECONDS):
+    """The start of the text on the page, for the meeting's archive; '' when it cannot be read."""
+    try:
+        text = await asyncio.wait_for(page.locator('body').inner_text(), timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return ''
+    return scrub(' '.join(str(text or '').split()), SAYS_LIMIT) or ''
+
+
 async def watch_join(page, state, note=None, *, every=JOIN_NOTE_SECONDS, sleep=asyncio.sleep):
     """Until cancelled (the browser got in, or gave up): every `every` seconds, note what the page
     shows on /health (state['joinPage']) and, through note(kind, **data), in the archive."""
@@ -110,6 +125,6 @@ async def watch_join(page, state, note=None, *, every=JOIN_NOTE_SECONDS, sleep=a
         state['joinPage'] = shown
         if note is not None:
             try:
-                note('join_waiting', stage=state.get('stage'), page=shown)
+                note('join_waiting', stage=state.get('stage'), page=shown, says=await page_says(page))
             except Exception:
                 pass

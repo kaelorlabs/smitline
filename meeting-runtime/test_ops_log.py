@@ -515,44 +515,5 @@ class JoinDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['joinPage']['place'], 'us05web.zoom.us/wc/join/…')
 
 
-class ZoomOpeningTests(unittest.IsolatedAsyncioTestCase):
-    async def test_a_page_that_never_shows_the_join_form_fails_instead_of_waiting_ten_minutes(self):
-        import zoom_join
-
-        class Body:
-            async def inner_text(self):
-                return 'Launch Meeting. Having issues with Zoom Client?'
-
-        class Hidden:
-            first = None
-
-            async def count(self):
-                return 0
-
-            async def is_visible(self):
-                return False
-
-        Hidden.first = Hidden()
-
-        class Page:
-            url = 'https://us05web.zoom.us/wc/join/81234567890'
-
-            async def goto(self, *args, **kwargs):
-                return None
-
-            def locator(self, selector):
-                return Body() if selector == 'body' else Hidden()
-
-            def get_by_role(self, *args, **kwargs):
-                return Hidden()
-
-        stages = []
-        with self.assertRaises(zoom_join.JoinFormMissing) as caught:
-            await asyncio.wait_for(zoom_join.join_zoom(Page(), 'https://us05web.zoom.us/j/81234567890', '',
-                                                       asyncio.Event(), stages.append, opening_limit=0), 5)
-        self.assertIn('never showed its join form', str(caught.exception))
-        self.assertEqual(set(stages), {'opening_meeting'})
-
-
 if __name__ == '__main__':
     unittest.main()

@@ -15,6 +15,10 @@ class UrlTests(unittest.TestCase):
         self.assertEqual(platform_for_url('https://meet.google.com/aaa-bbbb-ccc'), 'meet')
         self.assertEqual(platform_for_url('https://meet.google.com/abc-defg-hij?authuser=0'), 'meet')
         self.assertEqual(normalize_url('https://zoom.us/j/123?pwd=x'), 'https://zoom.us/wc/join/123?pwd=x')
+        # The web client's own address, copied from the browser.
+        for link in ('https://zoom.us/wc/123/join?pwd=x', 'https://zoom.us/wc/join/123?pwd=x',
+                     'https://zoom.us/wc/123/start?pwd=x', 'https://zoom.us/wc/123?pwd=x'):
+            self.assertEqual(normalize_url(link), 'https://zoom.us/wc/join/123?pwd=x')
         self.assertEqual(normalize_url('https://meet.google.com/aaa-bbbb-ccc'), 'https://meet.google.com/aaa-bbbb-ccc')
         for url in ('https://kaelor.daily.co/Tq9-room_2', 'https://kaelor-labs.daily.co/abc/',
                     'https://kaelor.daily.co/abc?t=token'):
@@ -51,7 +55,8 @@ class UrlTests(unittest.TestCase):
 # so the fixture starts it again instead of failing the run.
 LAUNCH_ATTEMPTS = 3
 
-class BrowserFixtures(unittest.IsolatedAsyncioTestCase):
+class BrowserCase(unittest.IsolatedAsyncioTestCase):
+    """A real page (self.page) for each test; test_zoom_join.py uses it too."""
     async def asyncSetUp(self):
         self.pw = await async_playwright().start()
         for attempt in range(LAUNCH_ATTEMPTS):
@@ -84,6 +89,8 @@ class BrowserFixtures(unittest.IsolatedAsyncioTestCase):
         else:
             url = 'https://zoom.us/j/123'
         return create_adapter(url, self.page, self.stop, self.stages.append)
+
+class BrowserFixtures(BrowserCase):
     async def test_teams_lobby_is_not_admission(self):
         await self.page.route('**/*', lambda route: route.fulfill(body='<p>Please wait, someone will let you in</p><button>Leave</button><button>Unmute</button>', content_type='text/html'))
         a = self.adapter()
@@ -296,6 +303,30 @@ class BrowserFixtures(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def test_meet_takes_the_guest_door_beside_the_sign_in(self):
+        # 2026-12-19: "sign in to join" was read as a refusal with "Continue as guest" right above it.
+        await self.page.route('**/*', lambda route: route.fulfill(content_type='text/html', body='''
+            <button id="guest">Continue as guest arrow_forward</button><p>Or sign in to join</p>
+            <button>Sign in with Google</button><script>
+              document.querySelector('#guest').onclick = () => {
+                document.body.innerHTML = '<input placeholder="Your name"><button id="ask">Ask to join</button>'
+                  + '<p>Or sign in to join</p>';
+                document.querySelector('#ask').onclick = () => {
+                  window.asked = document.querySelector('input').value;
+                  document.body.innerHTML = '<p>Asking to be let in</p><button>Leave call</button><button>Turn on mic</button>';
+                };
+              };</script>'''))
+        task = asyncio.create_task(self.adapter(meet=True).join('https://meet.google.com/aaa-bbbb-ccc', 'Smitline AI'))
+        try:
+            for _ in range(80):
+                if 'waiting_for_admission' in self.stages or task.done(): break
+                await asyncio.sleep(.05)
+            self.assertIn('waiting_for_admission', self.stages)
+            self.assertEqual(await self.page.evaluate('asked'), 'Smitline AI')
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def test_meet_auth_failure_and_guest_denial(self):
         await self.page.route('**/*', lambda route: route.fulfill(body='Sign in to join this video call'))
         with self.assertRaises(AuthenticationRequired) as signin:
@@ -496,10 +527,21 @@ class RefusalKindTests(unittest.TestCase):
     """How a platform kept the browser out, as one of a few known words (adapters_base.JOIN_REFUSALS)."""
 
     def test_a_refusal_kind_is_one_of_the_known_words(self):
-        from adapters_base import JOIN_REFUSALS, join_refusal
+        from adapters_base import JoinRefused, join_refusal
         self.assertEqual(join_refusal(AuthenticationRequired()), 'sign_in_required')
         self.assertEqual(join_refusal(AuthenticationRequired('x', kind='restricted')), 'restricted')
         self.assertEqual(join_refusal(AuthenticationRequired('x', kind='made up')), 'sign_in_required')
         self.assertEqual(join_refusal(GuestRefused('x')), 'guest_refused')
         self.assertIsNone(join_refusal(RuntimeError('Zoom meeting ended or is invalid')))
-        self.assertEqual(set(JOIN_REFUSALS), {'sign_in_required', 'restricted', 'guest_refused'})
+        self.assertEqual(join_refusal(JoinRefused('x', kind='passcode_needed')), 'passcode_needed')
+        self.assertEqual(join_refusal(JoinRefused('x', kind='made up')), 'guest_refused')
+
+    def test_every_refusal_has_words_for_the_result(self):
+        from adapters_base import JOIN_REFUSALS
+        from call_result import REFUSED_JOIN_STEPS, REFUSED_JOINS, refused_join
+        self.assertEqual(set(JOIN_REFUSALS), set(REFUSED_JOINS))
+        self.assertLessEqual(set(REFUSED_JOIN_STEPS), set(REFUSED_JOINS))
+        for kind in JOIN_REFUSALS:
+            said = refused_join('zoom', kind)
+            self.assertNotIn('{', said['reason'] + said['hint'])
+            self.assertTrue(said['hint'].endswith('.'), kind)

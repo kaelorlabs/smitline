@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from adapters_base import MeetingPlatformAdapter, Capabilities, AuthenticationRequired, GuestRefused
 from meeting_urls import platform_for_url, normalize_url
 from zoom_controls import accept_host_unmute, microphone_is_muted
-from zoom_join import join_zoom, connect_audio
+from zoom_join import join_zoom, connect_audio, reveal_toolbar
 
 async def visible(locator):
     return await locator.count() > 0 and await locator.first.is_visible()
@@ -47,6 +47,11 @@ async def page_text(page):
 # Smitline is out (adapters_base.LEAVE_TIMEOUT bounds the whole leave).
 LEAVE_CONFIRM_SECONDS = 2.0
 LEAVE_OUT_SECONDS = 3.0
+# Zoom's camera control: how long it may take to be there once Smitline is in, how long the camera
+# may take to follow a press, and how often to press.
+ZOOM_CAMERA_READY_SECONDS = 4.0
+ZOOM_CAMERA_FOLLOWS_SECONDS = 2.5
+ZOOM_CAMERA_TRIES = 3
 # Zoom's toolbar button, then the confirmation it opens. A host's confirmation also offers "End
 # Meeting for All", which is never clicked.
 ZOOM_LEAVE = re.compile(r'^leave(?: meeting)?(?:\s*\([^)]*\))?$', re.I)
@@ -62,6 +67,9 @@ TEAMS_LEAVE = re.compile(r'^leave(?:\s|$)', re.I)
 TEAMS_OUT = ('meeting has ended', 'you left the meeting', 'you were removed', 'you have been removed',
              'rejoin')
 MEET_LEAVE = re.compile(r'^leave(?: call)?(?:\s|$)', re.I)
+# Google Meet's ways in: without an account, then into the meeting.
+MEET_AS_GUEST = re.compile(r'^(?:continue|join) as (?:a )?guest\b', re.I)
+MEET_JOIN = re.compile(r'^(?:ask to join|join now|join anyway)$', re.I)
 MEET_OUT = ('the meeting has ended', 'meeting has ended', 'you left the meeting',
             "you've been removed", 'you were removed', 'you have been removed',
             'return to home screen', 'rejoin')
@@ -157,26 +165,31 @@ class ZoomAdapter(MeetingPlatformAdapter):
         await self._set_camera(False)
     async def _set_camera(self, enabled):
         desired = 'on' if enabled else 'off'
-        if await self.get_camera_state() == desired:
-            return
-        await self.page.mouse.move(80, 680)
+        other = 'off' if enabled else 'on'
+        # Right after Zoom lets someone in, its camera control is not there yet, or does nothing
+        # when pressed: wait for it, press it, and press it again if the camera did not follow.
+        await until(lambda: self._camera_is(desired, other, 'blocked'), ZOOM_CAMERA_READY_SECONDS)
         label = (
             r'^(?:start video|start my video)(?:\s*\([^)]*\))?$' if enabled
             else r'^(?:stop video|stop my video)(?:\s*\([^)]*\))?$'
         )
         button = self.page.get_by_role('button', name=re.compile(label, re.I), include_hidden=True).first
-        try:
-            await button.click(timeout=1500)
-        except Exception:
-            await self.page.keyboard.press('Alt+V')
-        for _ in range(20):
-            actual = await self.get_camera_state()
-            if actual == desired:
+        for _attempt in range(ZOOM_CAMERA_TRIES):
+            if await self._camera_is(desired):
                 return
-            if actual == 'blocked':
-                raise RuntimeError('Zoom camera is blocked by meeting policy')
-            await asyncio.sleep(.1)
-        raise RuntimeError(f'Zoom camera could not be confirmed {desired}')
+            await self._reveal_toolbar()
+            try:
+                await button.click(timeout=1500)
+            except Exception:
+                await self.page.keyboard.press('Alt+V')
+            if await until(lambda: self._camera_is(desired, 'blocked'), ZOOM_CAMERA_FOLLOWS_SECONDS):
+                break
+        if await self._camera_is('blocked'):
+            raise RuntimeError('Zoom camera is blocked by meeting policy')
+        if not await self._camera_is(desired):
+            raise RuntimeError(f'Zoom camera could not be confirmed {desired}')
+    async def _camera_is(self, *states):
+        return await self.get_camera_state() in states
     async def chat_available(self):
         return await self.page.get_by_role('button', name=re.compile(r'^(open|close) the chat panel$', re.I)).count() > 0
     async def send_chat_message(self, text):
@@ -213,12 +226,7 @@ class ZoomAdapter(MeetingPlatformAdapter):
         body = (await self.page.locator('body').inner_text()).lower()
         return text_says(body, ZOOM_ENDED)
     async def _reveal_toolbar(self):
-        # Zoom hides its toolbar when idle; pointer movement brings it back (as in _set_mute).
-        # Two points, so the pointer moves even when it already rests where _set_mute left it.
-        viewport = self.page.viewport_size or {'width': 1280, 'height': 720}
-        x, bottom = viewport['width'] / 2, max(1, viewport['height'] - 8)
-        await self.page.mouse.move(x, max(1, bottom - 40))
-        await self.page.mouse.move(x, bottom)
+        await reveal_toolbar(self.page)
     async def _out(self, *, controls=True):
         """The page shows Smitline is no longer in the meeting: Zoom says so, its address left the
         meeting, or (controls) none of the meeting's toolbar is on the page any more."""
@@ -442,7 +450,16 @@ class MeetAdapter(MeetingPlatformAdapter):
             if any(x in body for x in ('only people invited by the host', 'this meeting is restricted')):
                 raise AuthenticationRequired('Google Meet lets only invited people into this meeting',
                                              kind='restricted')
-            if any(x in body for x in ('sign in to join', 'you need to sign in', 'sign in to continue')):
+            # Meet offers a guest's way in beside its sign-in ("Continue as guest", "Or sign in to
+            # join"), so a page that has one is not asking for an account (2026-12-19).
+            guest = self.page.get_by_role('button', name=MEET_AS_GUEST)
+            if await visible(guest):
+                with contextlib.suppress(Exception):  # a page that moved on is read again
+                    await guest.first.click(timeout=3000)
+                await asyncio.sleep(.5)
+                continue
+            if (any(x in body for x in ('sign in to join', 'you need to sign in', 'sign in to continue'))
+                    and not await visible(self.page.get_by_role('button', name=MEET_JOIN))):
                 raise AuthenticationRequired('Google Meet requires an authorized Google account')
             if "you can't join this video call" in body or 'you cannot join this video call' in body:
                 if await self._signed_in_ui():
@@ -497,8 +514,7 @@ class MeetAdapter(MeetingPlatformAdapter):
                     if await visible(mic_off):
                         with contextlib.suppress(Exception):
                             await mic_off.first.click(timeout=2000)
-                join = self.page.get_by_role(
-                    'button', name=re.compile(r'^(?:ask to join|join now|join anyway)$', re.I))
+                join = self.page.get_by_role('button', name=MEET_JOIN)
                 if not submitted and await visible(join) and await join.first.is_enabled():
                     await join.first.click(timeout=3000)
                     submitted = True
