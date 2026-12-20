@@ -212,6 +212,34 @@ class BrowserFixtures(BrowserCase):
         self.assertEqual(await a.get_participant_names(), [])
         self.assertIsNone(await a.get_participant_count())
 
+    async def test_zoom_counts_everyone_while_its_panel_is_open(self):
+        # 2026-12-19: the open panel's button closes it and has no count, and the list draws only the
+        # people in view; the heading counts them all. The button's first press did nothing.
+        await self.page.set_content('''
+            <button id="people" aria-label="open the participants list pane,[25] particpants">25 Participants</button>
+            <div id="panel"></div>
+            <script>
+              window.presses = 0;
+              const people = document.querySelector('#people');
+              people.onclick = () => {
+                window.presses += 1;
+                if (window.presses === 1) return;
+                people.setAttribute('aria-label', 'close the participants list pane');
+                document.querySelector('#panel').innerHTML =
+                  '<div class="panel-shell participants-section-container"><h2>Participants (25)</h2>' +
+                  '<div class="participants-item__item-layout"><span class="participants-item__display-name">Smitline AI</span><span class="participants-item__name-label">(Me)</span></div>' +
+                  '<div class="participants-item__item-layout"><span class="participants-item__display-name">Room (4)</span><span class="participants-item__name-label">(Host)</span></div></div>';
+              };
+            </script>''')
+        a = self.adapter(False)
+        self.assertEqual(await a.get_participant_count(), 25)
+        self.assertEqual(await a.get_participant_names(), ['Smitline AI', 'Room (4)'])
+        self.assertEqual(await self.page.evaluate('window.presses'), 2)
+        self.assertEqual(await a.get_participant_count(), 25)
+        # Without a heading it knows, the names it lists.
+        await self.page.evaluate("document.querySelector('h2').remove()")
+        self.assertEqual(await a.get_participant_count(), 2)
+
     async def test_a_failed_zoom_chat_post_says_what_zoom_showed(self):
         await self.page.set_content('''
             <button aria-label="open the chat pane">Chat</button>
@@ -338,6 +366,63 @@ class BrowserFixtures(BrowserCase):
         self.assertLess(asyncio.get_running_loop().time() - began, 5)
         # Teams' takes a few questions still, each with its limit.
         await asyncio.wait_for(teams.get_camera_state(), 5)
+
+    async def test_zoom_reads_its_microphone_from_the_right_button(self):
+        hidden, shown = '<button hidden aria-label="{}">mic</button>', '<button aria-label="{}">mic</button>'
+        for expected, buttons in (
+                # Its toolbar hidden: the labels still say it.
+                ('open', hidden.format('Mute my microphone (Alt+A)')),
+                ('muted', hidden.format('Unmute my microphone (Alt+A)')),
+                # The host's controls for everyone are not Smitline's own.
+                ('unknown', shown.format('Mute All') + shown.format('Unmute All')),
+                # A stale hidden copy does not overrule the button that shows, in either order.
+                ('muted', hidden.format('Mute my microphone') + shown.format('Unmute my microphone')),
+                ('open', shown.format('Mute my microphone') + hidden.format('Unmute my microphone'))):
+            with self.subTest(buttons):
+                await self.page.set_content(buttons)
+                self.assertEqual(await self.adapter(False).get_microphone_state(), expected)
+
+    async def test_zoom_presses_the_other_way_when_the_pointer_does_nothing(self):
+        # In a real meeting Alt+A did nothing either (2026-12-19): its own click() comes before it.
+        await self.page.set_content('''
+          <button aria-label="unmute my microphone">mic</button>
+          <script>
+            window.ways = [];
+            document.querySelector('button').onclick = event => {
+              window.ways.push(event.isTrusted ? 'pointer' : 'by itself');
+              if (!event.isTrusted) event.target.setAttribute('aria-label', 'mute my microphone');
+            };
+            document.addEventListener('keydown', () => window.ways.push('key'));
+          </script>''')
+        a = self.adapter(False)
+        await a.unmute()
+        self.assertEqual(await a.get_microphone_state(), 'open')
+        self.assertEqual(await self.page.evaluate('window.ways'), ['pointer', 'by itself'])
+
+    async def test_zoom_without_a_microphone_control_presses_nothing(self):
+        # After a leave that failed, its page is unloaded: muting it took six seconds of shortcuts.
+        await self.page.set_content('''
+          <p>Nothing here</p>
+          <script>window.keys = 0; document.addEventListener('keydown', () => { window.keys += 1; });</script>''')
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        with self.assertRaisesRegex(RuntimeError, 'Zoom shows no microphone control'):
+            await self.adapter(False).mute()
+        self.assertLess(loop.time() - began, 2.5)
+        self.assertEqual(await self.page.evaluate('window.keys'), 0)
+
+    async def test_zoom_waits_for_a_microphone_control_that_comes_a_moment_later(self):
+        await self.page.set_content('''
+          <div id="toolbar"></div>
+          <script>
+            setTimeout(() => {
+              document.querySelector('#toolbar').innerHTML = '<button aria-label="unmute my microphone">mic</button>';
+              document.querySelector('button').onclick = event => event.target.setAttribute('aria-label', 'mute my microphone');
+            }, 2000);
+          </script>''')
+        a = self.adapter(False)
+        await a.unmute()
+        self.assertEqual(await a.get_microphone_state(), 'open')
 
     async def test_zoom_ignores_stale_hidden_microphone_control(self):
         await self.page.set_content('''
@@ -569,10 +654,57 @@ class BrowserFixtures(BrowserCase):
         await self.adapter(False).leave()
         self.assertEqual(await self.page.evaluate('window.clicks'), ['leave-meeting'])
 
+    # Zoom's web client on 2026-12-19, as a real meeting showed it: the question's answers are the items
+    # of a menu, and they take the toolbar's place. In Smitline's browser a first press did nothing.
+    ZOOM_MEETING_WITH_A_MENU = '''
+      <footer><div class="footer__leave-btn-container">
+        <button aria-label="mute my microphone">mic</button>
+        <button class="footer-button-base__button" aria-label="Leave">Leave</button></div></footer>
+      <div id="question"></div>
+      <script>{  // a block, as the page is loaded twice in one test
+        window.clicks = []; window.dead = new Set(['leave', 'leave-meeting']);
+        const press = (name, then) => () => {
+          window.clicks.push(name);
+          if (window.dead.delete(name)) return;
+          then();
+        };
+        const question = document.querySelector('#question');
+        document.querySelector('[aria-label=Leave]').onclick = press('leave', () => {
+          question.innerHTML = `<div class="footer__inner leave-option-container">
+            <div class="leave-meeting-options leave-meeting-options-position" role="menu"><div class="leave-meeting-options__inner">
+              <button role="menuitem" class="zmu-btn leave-meeting-options__btn">End Meeting for All</button>
+              <button role="menuitem" class="zmu-btn leave-meeting-options__btn">Leave Meeting</button></div></div>
+            <div class="leave-option-container__btns"><div role="checkbox">Give feedback</div>
+              <button class="leave-option-container__cancel-btn" aria-label="Cancel">Cancel</button></div></div>`;
+          const [everyone, me] = question.querySelectorAll('[role=menuitem]');
+          everyone.onclick = press('end-all', () => {});
+          me.onclick = press('leave-meeting', () => { document.body.innerHTML = '<p>Home</p>'; });
+        });
+      }</script>'''
+
+    async def test_zoom_leaves_through_a_menu_and_presses_again_when_nothing_happened(self):
+        # 2026-12-19: Leave Meeting was looked for as a button only, so Smitline never pressed it, its
+        # browser was stopped instead, and its frozen tile stayed in the meeting for minutes.
+        await self.page.set_content(self.ZOOM_MEETING_WITH_A_MENU)
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        with mock.patch.object(adapters, 'LEAVE_OUT_SECONDS', 1.0):
+            await self.adapter(False).leave()
+        self.assertEqual(await self.page.evaluate('window.clicks'),
+                         ['leave', 'leave', 'leave-meeting', 'leave-meeting'])
+        self.assertLess(loop.time() - began, 5)
+        # With presses that work, at once, and each only once.
+        await self.page.set_content(self.ZOOM_MEETING_WITH_A_MENU)
+        await self.page.evaluate('window.dead.clear()')
+        began = loop.time()
+        await self.adapter(False).leave()
+        self.assertEqual(await self.page.evaluate('window.clicks'), ['leave', 'leave-meeting'])
+        self.assertLess(loop.time() - began, 1.5)
+
     async def test_zoom_says_so_when_it_cannot_leave(self):
         await self.page.set_content(self.ZOOM_MEETING)
         await self.page.evaluate('window.leaveWorks = false')
-        with mock.patch.object(adapters, 'LEAVE_CONFIRM_SECONDS', 0.5), \
+        with mock.patch.object(adapters, 'ZOOM_LEAVE_ASKS_SECONDS', 0.5), \
                 mock.patch.object(adapters, 'LEAVE_OUT_SECONDS', 0.5), \
                 self.assertRaisesRegex(RuntimeError, 'Zoom still showed the meeting'):
             await self.adapter(False).leave()
