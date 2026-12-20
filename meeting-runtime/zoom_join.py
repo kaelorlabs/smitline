@@ -286,6 +286,12 @@ async def connect_audio(page, stop):
                 await by_computer.click(timeout=2000)
             elif muted is False:
                 await mute.click(timeout=2000)
+                # The label follows a moment later. Pressed again before that, the microphone opened
+                # again, or the press waited two seconds for a button that was gone.
+                for _look in range(15):
+                    if await microphone_is_muted(page):
+                        return
+                    await asyncio.sleep(.1)
                 continue
             else:
                 silent += 1

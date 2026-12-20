@@ -306,7 +306,8 @@ class ParticipationTests(unittest.IsolatedAsyncioTestCase):
         participation = Participation(adapter, microphone, state, quiet_seconds=.03,
                                       clock=lambda: now[0], record=record)
         await participation._open_platform_microphone()
-        self.assertEqual((adapter.tries, state['microphoneState']), (1, 'blocked'))
+        self.assertEqual((adapter.tries, state['microphoneState'], state['microphoneUnavailable']),
+                         (1, 'blocked', True))
         self.assertFalse(await participation.platform_microphone_changed('muted'))
         self.assertEqual(adapter.tries, 1)               # not at every look
         now[0] += 5
@@ -317,6 +318,7 @@ class ParticipationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await participation.platform_microphone_changed('muted'))
         self.assertEqual((adapter.tries, state['microphoneState']), (3, 'open'))
         self.assertNotIn('error', state)
+        self.assertNotIn('microphoneUnavailable', state)
         self.assertEqual(record.events, ['microphone_unavailable', 'microphone_opened'])
         # From here on a mute is the host's, and stays.
         adapter.state = 'muted'

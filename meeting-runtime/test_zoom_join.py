@@ -249,6 +249,23 @@ class JoinZoomTests(test_adapters.BrowserCase):
         await asyncio.wait_for(zoom_join.connect_audio(self.page, self.stop), 5)
         self.assertEqual(await self.page.locator('#mic').get_attribute('aria-label'), 'unmute my microphone')
 
+    async def test_muting_waits_until_zoom_has_followed(self):
+        # 2026-12-19: Zoom's label followed a quarter of a second after the press. The second press that
+        # came before it waited two seconds for a button that was gone, in every join.
+        await self.page.set_content('''<button id="mic" aria-label="mute my microphone">mic</button><script>
+          window.presses = 0; let open = true;
+          document.querySelector('#mic').onclick = event => {
+            window.presses += 1; open = !open; const label = open ? 'mute my microphone' : 'unmute my microphone';
+            setTimeout(() => event.target.closest('button').setAttribute('aria-label', label), 300);
+          };</script>''')
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await asyncio.wait_for(zoom_join.connect_audio(self.page, self.stop), 12)
+        self.assertLess(loop.time() - began, 1.5)
+        await asyncio.sleep(.5)
+        self.assertEqual(await self.page.evaluate('window.presses'), 1)
+        self.assertEqual(await self.page.locator('#mic').get_attribute('aria-label'), 'unmute my microphone')
+
     async def test_audio_that_does_not_join_by_itself_is_asked_for(self):
         await self.page.set_content('''<div id="app"><button id="ask" aria-label="join audio">Audio</button></div><script>
           const app = document.querySelector('#app');

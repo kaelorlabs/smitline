@@ -101,6 +101,7 @@ class Participation:
         self._open_again_at = None
         self.state['microphoneState'] = 'open'
         self.state.pop('error', None)
+        self.state.pop('microphoneUnavailable', None)
 
     async def _open_platform_microphone(self):
         try:
@@ -120,7 +121,9 @@ class Participation:
                 print(f'The meeting microphone did not open: {reason}', flush=True)
                 if self.record is not None:
                     self.record.event('microphone_unavailable', reason=reason)
-            self.state.update(microphoneState='blocked', floorState='platform_muted')
+            # microphoneState soon says what the page shows again (muted); this stays until it opens.
+            self.state.update(microphoneState='blocked', floorState='platform_muted',
+                              microphoneUnavailable=True)
             self.state['error'] = 'Microphone unavailable. Check the meeting microphone permissions.'
             if self.on_presence:
                 self.on_presence()

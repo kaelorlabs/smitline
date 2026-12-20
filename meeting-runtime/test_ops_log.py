@@ -413,13 +413,17 @@ class SupervisorProblemTests(unittest.TestCase):
         import meeting_supervisor
         note = meeting_supervisor.ProductionMeetingSupervisor._note_silence
         session, silent, now = SimpleNamespace(id='mtg-1', owner='acct_1'), {}, [100.0]
-        blocked = {'stage': 'live', 'microphoneState': 'blocked', 'platform': 'zoom',
+        # As /health has it a moment after the microphone did not open: what the page shows is muted.
+        blocked = {'stage': 'live', 'microphoneState': 'muted', 'microphoneUnavailable': True, 'platform': 'zoom',
                    'error': 'Microphone unavailable. Check the meeting microphone permissions.'}
+        host_muted = {'stage': 'live', 'microphoneState': 'muted', 'platform': 'zoom',
+                      'error': 'The meeting microphone was muted. Smitline will not override it.'}
         with mock.patch.object(meeting_supervisor, 'time', SimpleNamespace(monotonic=lambda: now[0])), \
                 self.assertLogs('smitline.meetings', 'WARNING') as logs:
             for health, seconds in ((dict(blocked, stage='connecting_audio'), 60), (blocked, 10),
-                                    (dict(blocked, microphoneState='open'), 1),   # it opened: start anew
-                                    (blocked, 10), (blocked, 4), (blocked, 1), (blocked, 60), (blocked, 60)):
+                                    ({'stage': 'live', 'microphoneState': 'open'}, 1),   # it opened: start anew
+                                    (host_muted, 60), (blocked, 10), (blocked, 4), (blocked, 1),
+                                    (blocked, 60), (blocked, 60)):
                 note(None, session, health, silent)
                 now[0] += seconds
         [line] = logs.records

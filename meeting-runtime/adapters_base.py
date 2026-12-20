@@ -98,10 +98,12 @@ async def wake_controls(page):
     moving the pointer over the page. Its size is asked of the page: the browser's window is 720
     high and the page in it 632, and pointing below the page moved nothing, so Zoom's Unmute stayed
     out of reach and nobody heard Smitline (2026-12-19). Two points, so that the pointer moves even
-    when it already rests on the first."""
-    width, height = await page.evaluate('() => [window.innerWidth, window.innerHeight]')
-    for share in (0.6, 0.65):
-        await page.mouse.move(width / 2, height * share)
+    when it already rests on the first. Never raises: a page that is just going (the meeting ended,
+    Smitline is out) has no controls to bring back."""
+    with contextlib.suppress(Exception):
+        width, height = await page.evaluate('() => [window.innerWidth, window.innerHeight]')
+        for share in (0.6, 0.65):
+            await page.mouse.move(width / 2, height * share)
 
 
 class MeetingPlatformAdapter(ABC):

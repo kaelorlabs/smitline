@@ -909,7 +909,7 @@ class ProductionMeetingSupervisor:
         """Once per meeting, in the log: Smitline is in, but its microphone has not opened, so nobody
         hears it. The meeting goes on (it listens, and tries the microphone again), so nothing else
         would say so: a whole Zoom meeting went by like that in a test (2026-12-19)."""
-        if health.get('stage') != 'live' or health.get('microphoneState') != 'blocked':
+        if health.get('stage') != 'live' or not health.get('microphoneUnavailable'):
             silent.pop('since', None)
             return
         now = time.monotonic()
