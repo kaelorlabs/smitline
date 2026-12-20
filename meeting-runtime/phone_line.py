@@ -43,7 +43,7 @@ from listening import AudioTap
 from live_sip import LiveSideband, LiveSipClient, LiveSipError, openai_sip_uri, sip_session
 from twilio_client import client_for, dial_twiml, sip_dial_twiml, stream_twiml
 from voice_core import (
-    PCMU8, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
+    PCMU8, BackendSteps, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
 )
 
 
@@ -523,6 +523,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self.error_detail = None
         self.phone_seconds = None
         self.backend_tokens = {'input': 0, 'cached': 0, 'output': 0, 'webSearches': 0}
+        self.backend_steps = BackendSteps()
         self.backend_model = None
         self.voice_model = None  # the GPT-Live model of its voice sessions (config)
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
@@ -961,6 +962,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         if kind in ('session.input_transcript.delta', 'session.output_transcript.delta'):
             self._transcript(event)
         elif kind == 'response.event':
+            self.backend_steps.note(event)
             usage = backend_usage_from(event)
             if usage:
                 for key, value in usage.items():
@@ -2297,6 +2299,8 @@ class PhoneLine:
             usage['backendTokens'] = {key: value for key, value in session.backend_tokens.items()
                                       if value or key in ('input', 'output')}
             usage['backendModel'] = session.backend_model
+        if session.backend_steps.steps:
+            usage['backendSteps'] = list(session.backend_steps.steps)
         if session.connected.is_set():
             usage['audio'] = session.audio_stats()
         return usage

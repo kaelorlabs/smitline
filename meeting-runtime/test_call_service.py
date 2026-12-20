@@ -460,7 +460,9 @@ class MeetingLineTests(unittest.IsolatedAsyncioTestCase):
             async def no_sleep(_seconds):
                 await asyncio.sleep(0)
             line = MeetingLine(daemon, sleep=no_sleep, monotonic=lambda: next(ticks),
-                               transcript=lambda meeting_id: spoken if meeting_id == 'mtg-1' else [])
+                               transcript=lambda meeting_id: spoken if meeting_id == 'mtg-1' else [],
+                               steps=lambda meeting_id: [{'at': '2026-12-17T20:53:20.000Z', 'ms': 900,
+                                                          'status': 'completed'}] if meeting_id == 'mtg-1' else [])
             h = ServiceHarness(temp, lines={'meeting': line})
             record = await h.service.create(brief(channel='meeting', to=ZOOM))
             done = await h.service.wait(record['id'], timeout=5, owner='local')
@@ -469,6 +471,8 @@ class MeetingLineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(done['result']['transcript'], spoken)
             lines = [e['data']['text'] for e in h.service.events(record['id']) if e['type'] == 'call.transcript']
             self.assertEqual(lines, ['Two PRs works for me.', 'Noted.'])
+            self.assertEqual(done['usage']['backendSteps'], [
+                {'at': '2026-12-17T20:53:20.000Z', 'ms': 900, 'status': 'completed'}])
             await h.service.shutdown()
 
     async def test_a_meeting_summary_is_told_who_was_there_and_why_it_left(self):

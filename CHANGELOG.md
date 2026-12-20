@@ -11,6 +11,7 @@
 - **Zoom: a passcode can be in the link as people write it** (`?pwd=123456`), and `check_call_brief` warns about a link that has none. The address of Zoom's web page (`zoom.us/wc/<id>/join`) works as a link too.
 - **Zoom: a page Smitline does not know is loaded once more after 30 seconds and given up after 75**, instead of ten minutes. What the page said is kept in the meeting's own archive (`says`), never in a log.
 - **Google Meet: the guest's way in is taken when there is one.** Meet now offers "Continue as guest" beside "Sign in to join"; the second was read as a refusal.
+- **A finished call says what the reasoning model did, step by step.** `usage.backendSteps` has one entry for each of its responses: when it started, how long it took, its tokens and the tools it called, never what was said. It shows where a slow answer came from, which the call's totals could not.
 - **A slow first start no longer ends a meeting.** The sound system got five seconds to start, which a new machine with a cold disk can miss; it gets 30.
 
 ## 0.3.20 — 2026-12-13

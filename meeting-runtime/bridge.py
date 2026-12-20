@@ -19,7 +19,7 @@ from startup_input import clip_tokens, context_text, handoff_from_state, handoff
 from runtime_config import RuntimeConfig, meeting_state_from_environ, resolve_meeting_url
 from transcript_assembler import TranscriptAssembler
 from listening import AudioTap
-from voice_core import (LIVE_MODEL, append_event, backend_usage_from, function_call_from,
+from voice_core import (BACKEND_DONE, LIVE_MODEL, BackendSteps, append_event, backend_usage_from, function_call_from,
                         function_output_events, gender_instructions)
 import call_requests
 from meeting_control import ArchiveDoor, MeetingControl, add_routes, archive_grace, health_route
@@ -163,9 +163,7 @@ class MeetingTranscript:
 
 
 BACKEND_WORKING = frozenset({'response.created', 'response.in_progress'})
-BACKEND_DONE = frozenset({
-    'response.completed', 'response.failed', 'response.incomplete', 'response.cancelled',
-})
+backend_steps = BackendSteps()
 
 
 def note_backend_event(event, state):
@@ -176,6 +174,7 @@ def note_backend_event(event, state):
         state['backend_status'] = 'working'
     elif kind in BACKEND_DONE:
         state['backend_status'] = 'idle'
+    backend_steps.note(event)
     usage = backend_usage_from(event)
     if usage:
         tokens = state.setdefault('backend_tokens', {})
@@ -907,6 +906,8 @@ def close_record(runtime):
     if any(tokens.values()):
         usage['backendTokens'] = dict(tokens)
         usage['backendModel'] = runtime.backend_model
+    if backend_steps.steps:
+        usage['backendSteps'] = list(backend_steps.steps)
     record.close(
         usage=usage,
         end_reason=state.get('endReason') or state.get('stage'),

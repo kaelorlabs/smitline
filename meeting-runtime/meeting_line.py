@@ -231,7 +231,7 @@ class MeetingLine:
     channel = 'meeting'
 
     def __init__(self, daemon, *, poll_interval=2.0, handoff_timeout=120.0,
-                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, phone=None):
+                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, steps=None, phone=None):
         self.daemon = daemon
         # The phone line, for meetings joined by their dial-in number (dial_in.py).
         self.phone = phone
@@ -239,6 +239,8 @@ class MeetingLine:
         self._transcript = transcript or (lambda _meeting_id: [])
         # pieces(meeting_id): its transcript pieces, piece i being the live caption with seq i.
         self._pieces = pieces
+        # steps(meeting_id): what the backend model did in it (usage.backendSteps), from its archive.
+        self._steps = steps or (lambda _meeting_id: [])
         self.poll_interval = poll_interval
         self.handoff_timeout = handoff_timeout
         self._sleep = sleep
@@ -418,7 +420,14 @@ class MeetingLine:
         self._meetings.pop(ctx.call_id, None)
         self._canceled.discard(ctx.call_id)
         self._over_time.discard(ctx.call_id)
-        await ctx.finish(reason, usage={'voiceSeconds': seconds}, handoff=handoff, error=error)
+        usage = {'voiceSeconds': seconds}
+        try:
+            steps = self._steps(meeting_id)
+        except Exception:
+            steps = []
+        if steps:
+            usage['backendSteps'] = steps
+        await ctx.finish(reason, usage=usage, handoff=handoff, error=error)
 
     def _problem(self, meeting_id):
         """What the meeting stopped on (meeting_supervisor), or None."""

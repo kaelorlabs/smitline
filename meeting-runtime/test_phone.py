@@ -372,6 +372,9 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done['usage']['phoneSeconds'], 40)
         self.assertEqual(done['usage']['backendTokens'], {'input': 300, 'output': 20})
         self.assertEqual(done['usage']['backendModel'], 'gpt-5.6-terra')
+        [step] = done['usage']['backendSteps']
+        self.assertEqual({key: step[key] for key in ('status', 'input', 'output')},
+                         {'status': 'completed', 'input': 300, 'output': 20})
         self.assertEqual(done['usage']['phoneProvider'], 'twilio')
         # The phone line is estimated (one started minute) until Twilio reports its price.
         self.assertEqual(done['cost']['phone'], 0.014)

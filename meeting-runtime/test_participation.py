@@ -626,6 +626,10 @@ class BridgeBackendTests(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: state['backend_status'] == 'idle')
                 self.assertEqual(state['backend_tokens'],
                                  {'input': 120, 'cached': 20, 'output': 30, 'webSearches': 1})
+                step = bridge.backend_steps.steps[-1]
+                self.assertEqual({key: value for key, value in step.items() if key not in ('at', 'ms')},
+                                 {'status': 'completed', 'input': 120, 'cached': 20, 'output': 30,
+                                  'webSearches': 1})
                 self.assertEqual(
                     [(speaker, text) for speaker, text, _muted, _extra in record.transcripts],
                     [('meeting', 'What was the Q3 number?'), ('agent', 'It was 800,000.')])
