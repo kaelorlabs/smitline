@@ -4,7 +4,7 @@ import contextlib
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from adapters import create_adapter
-from adapters_base import AuthenticationRequired, leave_meeting
+from adapters_base import AuthenticationRequired, JoinRefused, leave_meeting
 from join_diagnostics import describe_page, page_says, watch_join
 from joinly.providers.browser.browser_session import BrowserSession
 
@@ -26,11 +26,36 @@ async def join_noting(adapter, page, url, name, passcode, state, note=None):
         await asyncio.gather(watcher, return_exceptions=True)
     state.pop('joinPage', None)
 
+
+# The stages in which a platform knows of Smitline: it has pressed Join.
+ASKED_IN = frozenset({'joining', 'waiting_for_admission', 'terms_acceptance_required', 'admitted'})
+
+
+async def join_or_leave(adapter, page, url, name, passcode, state, note, reached):
+    """join_noting; when the join fails or is stopped after Join was pressed, leave before the caller
+    closes the browser. Zoom may have Smitline in the meeting by then (its toolbar shows, and it never
+    finishes connecting), and a browser that just closes leaves a frozen tile there for minutes. A
+    platform that refused has it out already."""
+    reached.clear()
+    try:
+        await join_noting(adapter, page, url, name, passcode, state, note)
+    except JoinRefused:
+        raise
+    except BaseException:
+        if ASKED_IN & reached:
+            await leave_meeting(adapter, state, page=page)
+        raise
+
+
 @asynccontextmanager
 async def joined_meeting(url, name, passcode, env, stop, stage, state,
                          profile_root=Path('/meeting-runtime/profiles'),
                          browser_factory=BrowserSession, adapter_factory=create_adapter,
                          camera_feed=None, note=None):
+    reached = set()
+    def staged(value):
+        reached.add(value)
+        stage(value)
     async with AsyncExitStack() as stack:
         guest_env = {k: v for k, v in env.items() if k != 'JOINLY_BROWSER_PROFILE_DIR'}
         browser = await stack.enter_async_context(browser_factory(env=guest_env))
@@ -41,11 +66,11 @@ async def joined_meeting(url, name, passcode, env, stop, stage, state,
             except Exception:
                 state['cameraState'] = 'degraded'
                 state['degradedReason'] = 'unconfirmed'
-        adapter = adapter_factory(url, page, stop, stage)
+        adapter = adapter_factory(url, page, stop, staged)
         state['capabilities'] = adapter.capabilities.public()
         state['authenticationState'] = 'guest'
         try:
-            await join_noting(adapter, page, url, name, passcode, state, note)
+            await join_or_leave(adapter, page, url, name, passcode, state, note, reached)
         except AuthenticationRequired:
             profile = adapter.signed_in_profile
             marker, directory = profile if profile else (None, None)
@@ -62,10 +87,10 @@ async def joined_meeting(url, name, passcode, env, stop, stage, state,
                 except Exception:
                     state['cameraState'] = 'degraded'
                     state['degradedReason'] = 'unconfirmed'
-            adapter = adapter_factory(url, page, stop, stage)
+            adapter = adapter_factory(url, page, stop, staged)
             state['authenticationState'] = 'signed_in'
             try:
-                await join_noting(adapter, page, url, name, passcode, state, note)
+                await join_or_leave(adapter, page, url, name, passcode, state, note, reached)
             except AuthenticationRequired:
                 state['authenticationState'] = 'required'
                 raise

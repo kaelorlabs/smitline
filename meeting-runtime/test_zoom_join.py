@@ -41,8 +41,23 @@ class PageStateTests(unittest.TestCase):
                 self.assertEqual(page_state(page), (what, None))
 
     def test_the_waiting_room_is_not_the_meeting_even_with_its_toolbar_in_the_page(self):
-        page = shown('Please wait, the meeting host will let you in soon.', TOOLBAR, leave=True, participants=1)
+        page = shown('Please wait, the meeting host will let you in soon.', TOOLBAR, leave=True, participants=0)
         self.assertEqual(page_state(page), ('waiting', None))
+
+    def test_a_meeting_whose_title_or_chat_says_waiting_room_is_still_the_meeting(self):
+        # Seen on 2026-12-20: let in, Smitline went on waiting, for the meeting's title said "waiting room".
+        for text in ('Smitline waiting room test\nMute\nLeave', 'Roy: still waiting for the host of the next one'):
+            self.assertEqual(page_state(shown(text, TOOLBAR, leave=True, participants=2)), ('in', None))
+            self.assertEqual(page_state(shown(text, TOOLBAR, leave=True, participants=0)), ('waiting', None))
+
+    def test_a_waiting_room_with_the_hosts_own_words_is_known_by_zooms_flag(self):
+        words = 'Bienvenue au cabinet du docteur Roy. Nous serons à vous dans un instant.'
+        for page in (shown(words, [['Leave', False]], leave=True), shown(words),
+                     shown(words, TOOLBAR, leave=True, participants=0)):
+            self.assertEqual(page_state({**page, 'held': True}), ('waiting', None))
+        # A flag left behind does not keep Smitline out of a meeting it is in, nor hide a refusal.
+        self.assertEqual(page_state({**shown('Roy', TOOLBAR, leave=True, participants=2), 'held': True}), ('in', None))
+        self.assertEqual(page_state({**shown('Host has locked this meeting.'), 'held': True}), ('refused', 'meeting_locked'))
 
     def test_zooms_refusals_by_what_they_mean(self):
         for kind, text in (
@@ -68,6 +83,9 @@ class PageStateTests(unittest.TestCase):
         for text in ('Zoom needs to review the security of your connection before proceeding.',
                      'Verify you are human by completing the action below.', 'Please check the captcha'):
             self.assertEqual(page_state(shown(text)), ('human_check', None))
+        # A host who keeps bots out has refused, also on a page that offers a check.
+        self.assertEqual(page_state(shown('Automated bots aren’t allowed to join this meeting. Verify you are human.')),
+                         ('refused', 'bots_not_allowed'))
         self.assertEqual(page_state(shown(FORM, fields=[['input-for-name', 'text', False]]))[0], 'form')
 
 
@@ -187,6 +205,35 @@ class JoinZoomTests(test_adapters.BrowserCase):
         with mock.patch.object(zoom_join, 'TOOLBAR_SETTLE_SECONDS', 0.4):
             await asyncio.wait_for(self.join(), 5)
         self.assertEqual(self.stages, ['admitted'])
+
+    async def test_a_waiting_room_is_known_by_its_page_too(self):
+        for page, held in (('<div class="waiting-room-container on-hold-main"><p>Bienvenue</p></div>', True),
+                           ('<div class="waiting-room-container" style="display:none"><p>Bienvenue</p></div>', False),
+                           ('<p>Bienvenue</p>', False)):
+            await self.serve(page)
+            await self.page.goto(LINK)
+            self.assertEqual((await zoom_join.read(self.page))['held'], held, page)
+
+    async def test_a_waiting_room_in_the_hosts_own_words_is_waited_in(self):
+        # Zoom's toolbar without a count, as in a meeting that shows none, and its note of a guest on hold.
+        await self.serve('''<body><div id="app"><input id="input-for-name"><button id="join">Join</button></div><script>
+          const app = document.querySelector('#app');
+          document.querySelector('#join').onclick = () => {
+            sessionStorage.setItem('inMeetingListenerBeHold', 'true');
+            app.innerHTML = '<p>Bienvenue chez Roy et associés</p><button>Leave</button>';
+          };
+          window.admit = () => { sessionStorage.setItem('inMeetingListenerBeHold', 'false');
+            app.innerHTML = '<button aria-label="join audio">Join Audio</button><button>Leave</button>'; };
+        </script></body>''')
+        with mock.patch.object(zoom_join, 'TOOLBAR_SETTLE_SECONDS', 0.3):
+            task = self.join()
+            await self.until('waiting_for_admission')
+            await asyncio.sleep(0.8)
+            self.assertFalse(task.done())
+            self.assertNotIn('admitted', self.stages)
+            await self.page.evaluate('admit()')
+            await asyncio.wait_for(task, 5)
+        self.assertEqual(self.stages[-1], 'admitted')
 
     async def test_refusals_end_the_join(self):
         await self.serve('<p>Sign in to Join</p>')

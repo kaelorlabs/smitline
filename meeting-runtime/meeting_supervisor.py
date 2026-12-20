@@ -77,7 +77,8 @@ def out_of_the_meeting(health):
     archive = health.get('archive')
     if isinstance(archive, dict) and archive.get('closed') is True:
         return True
-    return health.get('admissionState') != 'admitted'
+    # A join that failed is left too, though it was never admitted: it may be in all the same.
+    return health.get('admissionState') != 'admitted' and health.get('leaveState') != 'leaving'
 
 
 def owner_env_file(values):

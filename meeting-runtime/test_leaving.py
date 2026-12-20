@@ -367,6 +367,7 @@ class SupervisorWaitsForTheBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out_of_the_meeting({'admissionState': 'admitted', 'archive': {'closed': True}}))
         self.assertTrue(out_of_the_meeting({'admissionState': 'waiting_for_admission'}))
         self.assertTrue(out_of_the_meeting({'stage': 'authentication_required'}))
+        self.assertFalse(out_of_the_meeting({'admissionState': 'waiting_for_admission', 'leaveState': 'leaving'}))
         self.assertFalse(out_of_the_meeting({'admissionState': 'admitted'}))
         self.assertFalse(out_of_the_meeting({'admissionState': 'admitted', 'leaveState': 'leaving',
                                              'archive': {'closed': False}}))

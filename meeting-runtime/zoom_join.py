@@ -46,7 +46,9 @@ LOAD_TRIES = 3
 
 # What the page shows, read in one go so that its parts belong together: its text, its buttons
 # (label, looks disabled, visible), its text fields, whether it has the meeting's Leave button, and
-# how many participants Zoom counts (null when it shows no count; 0 while that control is greyed out).
+# how many participants Zoom counts (null when it shows no count; 0 while that control is greyed out),
+# and whether Zoom holds this guest in the waiting room (its web client notes it in the page's session
+# storage, true while the host has not let them in, and shows a page of its own).
 READ_PAGE = r'''() => {
   const shown = e => {
     const box = e.getBoundingClientRect(), style = getComputedStyle(e);
@@ -61,7 +63,13 @@ READ_PAGE = r'''() => {
     const count = label(button).match(/participants?\b.*?\bpane\b[^\d]*(\d+)/i);
     if (count) participants = Math.max(participants || 0, off(button) ? 0 : Number(count[1]));
   }
+  let held = [...document.querySelectorAll('.waiting-room-container')].some(shown);
+  try {
+    held = held || ['inMeetingListenerBeHold', 'isOnHold']
+      .some(name => /^"?(?:true|1)"?$/.test(sessionStorage.getItem(name) || ''));
+  } catch (error) { /* no storage */ }
   return {
+    held,
     text: (document.body ? document.body.innerText : '').slice(0, 20000),
     buttons: buttons.filter(shown).slice(0, 60).map(e => [label(e).slice(0, 120), off(e)]),
     fields: [...document.querySelectorAll('input')].filter(shown)
@@ -127,18 +135,23 @@ def page_state(page):
     """What Zoom's page is, from READ_PAGE: ('refused', kind), or one of human_check, waiting,
     in, toolbar (the meeting's toolbar, but Zoom counts nobody in it yet), terms, form, opening."""
     text = _plain(page.get('text'))
-    if _says(text, HUMAN_CHECK):
-        return 'human_check', None
+    # A refusal first: it is final, also on a page that offers a person a check to get past it.
     for kind, phrases in REFUSALS:
         if _says(text, phrases):
             return 'refused', kind
-    if _says(text, WAITING):
+    if _says(text, HUMAN_CHECK):
+        return 'human_check', None
+    # A toolbar that counts people is the meeting, whatever else the page says: its title or a chat
+    # message can say "waiting room" too. A host can write the waiting room's own text, in any language,
+    # so how Zoom marks that page counts as well as its words.
+    counted = bool(page.get('leave')) and (page.get('participants') or 0) >= 1
+    if not counted and (_says(text, WAITING) or page.get('held')):
         return 'waiting', None
     if any(re.fullmatch(r'i agree', name, re.I) for name, _off in page.get('buttons') or ()):
         return 'terms', None
+    if counted:
+        return 'in', None
     if page.get('leave'):
-        if (page.get('participants') or 0) >= 1:
-            return 'in', None
         return 'toolbar', None
     if any(field[0] in NAME_IDS for field in page.get('fields') or ()):
         return 'form', None

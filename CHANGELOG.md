@@ -16,7 +16,10 @@
 - **Zoom: a page Smitline does not know is loaded once more after 30 seconds and given up after 75**, instead of ten minutes. What the page said is kept in the meeting's own archive (`says`), never in a log.
 - **Google Meet: the guest's way in is taken when there is one.** Meet now offers "Continue as guest" beside "Sign in to join"; the second was read as a refusal.
 - **A finished call says what the reasoning model did, step by step.** `usage.backendSteps` has one entry for each of its responses: when it started, how long it took, its tokens and the tools it called, never what was said. It shows where a slow answer came from, which the call's totals could not.
-- **Very long avatars and field names are checked quickly.** Two text checks took seconds on some long inputs: an 80 KB avatar up to 27 s, a 20,000-letter field name 4 s. Both now take milliseconds, and accept and refuse the same as before.
+- **Very long avatars and field names are checked quickly.** Two text checks took seconds on some long inputs: an 80 KB avatar up to 27 s, a 20,000-letter field name 4 s. Both now take milliseconds, and accept and refuse the same as before. An error about fields Smitline does not know names the first ten, each at most 60 characters, and says how many more there are.
+- **Zoom: a waiting room with the host's own text is a waiting room.** A host can replace its words, in any language, and Smitline knew it only by Zoom's. It now also goes by how Zoom's page marks a guest on hold. And a meeting whose title or chat says "waiting room" is joined: Smitline took those words for the waiting room and never started.
+- **Zoom: a join that fails halfway leaves the meeting.** When Zoom had taken Smitline's request to join and then never finished connecting, or the call was canceled meanwhile, its browser just closed, which can leave a frozen tile for minutes. It now leaves first, on every platform.
+- **Zoom: a microphone the host switched off is left alone.** Smitline no longer presses an Unmute that Zoom has greyed out, and stops asking when Zoom answers that the host lets nobody unmute themselves. It still accepts when the host asks it to unmute.
 - **A slow first start no longer ends a meeting.** The sound system got five seconds to start, which a new machine with a cold disk can miss; it gets 30.
 
 ## 0.3.20 — 2026-12-13
