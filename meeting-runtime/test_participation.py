@@ -5,6 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from adapters_base import UnmuteNotAllowed
 from participation import Participation
 
 
@@ -326,6 +327,19 @@ class ParticipationTests(unittest.IsolatedAsyncioTestCase):
         now[0] += 60
         self.assertFalse(await participation.platform_microphone_changed('muted'))
         self.assertEqual((adapter.tries, adapter.state), (3, 'muted'))
+
+    async def test_a_host_who_lets_nobody_unmute_is_not_asked_again(self):
+        adapter, state, now, tries = Adapter(), {}, [100.0], []
+        async def refused():
+            tries.append(now[0])
+            raise UnmuteNotAllowed('The host does not let participants unmute themselves')
+        adapter.unmute = refused
+        participation = Participation(adapter, Mic(), state, quiet_seconds=.03, clock=lambda: now[0], record=Events())
+        await participation._open_platform_microphone()
+        for _ in range(3):
+            now[0] += 5
+            self.assertFalse(await participation.platform_microphone_changed('muted'))
+        self.assertEqual((tries, state['microphoneUnavailable']), ([100.0], True))
 
     async def test_a_microphone_that_never_opens_is_left_after_a_minute(self):
         adapter, state, now = Adapter(), {}, [100.0]

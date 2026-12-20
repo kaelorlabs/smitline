@@ -4,7 +4,7 @@ from unittest import mock
 from playwright.async_api import Error as PlaywrightError, async_playwright
 import adapters
 from adapters import create_adapter
-from adapters_base import AuthenticationRequired, GuestRefused
+from adapters_base import AuthenticationRequired, GuestRefused, UnmuteNotAllowed
 from meeting_urls import platform_for_url, normalize_url
 
 class UrlTests(unittest.TestCase):
@@ -343,6 +343,34 @@ class BrowserFixtures(BrowserCase):
                 mock.patch.object(adapters, 'ZOOM_MICROPHONE_FOLLOWS_SECONDS', 0.3), \
                 self.assertRaisesRegex(RuntimeError, 'Zoom microphone could not be confirmed open'):
             await self.adapter(False).unmute()
+
+    async def test_zoom_leaves_an_unmute_alone_that_the_host_switched_off(self):
+        await self.page.set_content('''
+          <button aria-label="unmute my microphone" disabled>mic</button>
+          <script>window.keys = 0; document.addEventListener('keydown', () => { window.keys += 1; });</script>''')
+        a = self.adapter(False)
+        with mock.patch.object(adapters, 'ZOOM_MICROPHONE_SECONDS', 1.0), \
+                mock.patch.object(adapters, 'ZOOM_MICROPHONE_FOLLOWS_SECONDS', 0.1), \
+                self.assertRaisesRegex(RuntimeError, 'could not be confirmed open'):
+            await a.unmute()
+        self.assertEqual(await self.page.evaluate('window.keys'), 0)
+        # Once it can be pressed, it is.
+        await self.page.evaluate('''() => { const mic = document.querySelector('button'); mic.disabled = false;
+          mic.onclick = () => mic.setAttribute('aria-label', 'mute my microphone'); }''')
+        await a.unmute()
+        self.assertEqual(await a.get_microphone_state(), 'open')
+
+    async def test_zoom_stops_when_the_host_lets_nobody_unmute(self):
+        await self.page.set_content('''
+          <button aria-label="unmute my microphone">mic</button><p></p>
+          <script>
+            window.presses = 0;
+            document.querySelector('button').onclick = () => { window.presses += 1;
+              document.querySelector('p').textContent = 'The host is not allowing participants to unmute themselves'; };
+          </script>''')
+        with mock.patch.object(adapters, 'ZOOM_MICROPHONE_FOLLOWS_SECONDS', 0.2), self.assertRaises(UnmuteNotAllowed):
+            await self.adapter(False).unmute()
+        self.assertEqual(await self.page.evaluate('window.presses'), 1)
 
     async def test_a_control_that_changes_while_it_is_read_is_not_waited_for(self):
         # Zoom's camera button turned from Start Video to Stop Video between two questions, and the

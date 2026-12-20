@@ -4,6 +4,7 @@ import array
 import contextlib
 import time
 
+from adapters_base import UnmuteNotAllowed
 from speech_gate import SpeechGate
 from voice_activity import VoiceActivity
 
@@ -114,8 +115,8 @@ class Participation:
         except Exception as error:
             self.platform_ready = False
             self._open_tries += 1
-            self._open_again_at = (self.clock() + OPEN_AGAIN_SECONDS if self._open_tries < OPEN_TRIES
-                                   else None)
+            again = self._open_tries < OPEN_TRIES and not isinstance(error, UnmuteNotAllowed)
+            self._open_again_at = self.clock() + OPEN_AGAIN_SECONDS if again else None
             if self._open_tries == 1:
                 reason = (str(error).splitlines() or [''])[0][:200] or type(error).__name__
                 print(f'The meeting microphone did not open: {reason}', flush=True)

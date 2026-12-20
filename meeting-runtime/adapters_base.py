@@ -81,6 +81,9 @@ class GuestRefused(AuthenticationRequired):
     get in, so the join retries with it like any other AuthenticationRequired."""
     kind = 'guest_refused'
 
+class UnmuteNotAllowed(RuntimeError):
+    """The host does not let participants unmute themselves. Smitline waits to be asked to."""
+
 def join_refusal(error):
     """How the platform refused a failed join (one of JOIN_REFUSALS), or None when it did not."""
     return error.kind if isinstance(error, JoinRefused) else None

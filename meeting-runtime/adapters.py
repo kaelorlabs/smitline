@@ -5,9 +5,10 @@ import itertools
 import re
 from urllib.parse import urlsplit
 from adapters_base import (MeetingPlatformAdapter, Capabilities, AuthenticationRequired, GuestRefused,
-                           wake_controls)
+                           UnmuteNotAllowed, wake_controls)
 from meeting_urls import platform_for_url, normalize_url
-from zoom_controls import CAMERA as ZOOM_CAMERA, accept_host_unmute, control_state, microphone_is_muted
+from zoom_controls import (CAMERA as ZOOM_CAMERA, MICROPHONE as ZOOM_MICROPHONE, accept_host_unmute,
+                           control_state, microphone_is_muted)
 from zoom_join import join_zoom, connect_audio
 
 async def visible(locator):
@@ -56,6 +57,8 @@ ZOOM_CAMERA_TRIES = 3
 # Zoom's microphone: how long it may take to follow a press, and how long to go on trying.
 ZOOM_MICROPHONE_FOLLOWS_SECONDS = 1.5
 ZOOM_MICROPHONE_SECONDS = 5.0
+# What Zoom answers to Unmute where the host keeps everyone muted.
+ZOOM_UNMUTE_NOT_ALLOWED = ('not allowing participants to unmute',)
 # Zoom's Leave: how long the question may take to come up after a press, and how often to press.
 ZOOM_LEAVE_ASKS_SECONDS = 1.2
 ZOOM_LEAVE_TRIES = 4
@@ -140,15 +143,20 @@ class ZoomAdapter(MeetingPlatformAdapter):
         # Its button, pressed one way and then the other (_press), and when neither does anything (a
         # click can land on a stale copy of the toolbar) Zoom's shortcut. Each switches the microphone
         # over, so the next press waits until the last one has had its time: pressed sooner, it undid
-        # one that was only slow.
+        # one that was only slow. An Unmute that Zoom has greyed out is the host's (nobody may unmute
+        # themselves), or not ready yet: it is left alone until it can be pressed, shortcut and all.
         for way in itertools.cycle(('pointer', 'by itself', 'shortcut')):
             if await self._microphone_is(desired):
                 return
             if clock() >= deadline:
                 raise RuntimeError(f'Zoom microphone could not be confirmed {desired}')
-            if way == 'shortcut' or not await self._press_one_of(buttons, by_itself=way == 'by itself'):
-                await self.page.keyboard.press('Alt+A')
-            await until(lambda: self._microphone_is(desired), ZOOM_MICROPHONE_FOLLOWS_SECONDS)
+            muted_now, usable = await control_state(self.page, ZOOM_MICROPHONE)
+            if muted or usable or not muted_now:
+                if way == 'shortcut' or not await self._press_one_of(buttons, by_itself=way == 'by itself'):
+                    await self.page.keyboard.press('Alt+A')
+            if (not await until(lambda: self._microphone_is(desired), ZOOM_MICROPHONE_FOLLOWS_SECONDS)
+                    and not muted and text_says(await page_text(self.page), ZOOM_UNMUTE_NOT_ALLOWED)):
+                raise UnmuteNotAllowed('The host does not let participants unmute themselves')
     def _participants_button(self):
         return self.page.get_by_role(
             'button', name=re.compile(r'^open the (?:manage )?participants list', re.I), include_hidden=True).first
