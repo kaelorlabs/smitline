@@ -984,10 +984,11 @@ class MeetingCapacityTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertIsNotNone(supervisor._active_id)
-            checked = await harness.service.check(brief(channel='meeting', to=ZOOM))
+            another = brief(channel='meeting', to='https://us05web.zoom.us/j/987654321')
+            checked = await harness.service.check(another)
             self.assertEqual((checked['ok'], checked['problems']), (False, ['meeting agent is already running']))
             with self.assertRaises(CallError) as caught:
-                await harness.service.create(brief(channel='meeting', to=ZOOM))
+                await harness.service.create(another)
             self.assertEqual((caught.exception.status, caught.exception.code), (409, 'capacity_exceeded'))
             self.assertEqual(len(harness.store.list(limit=None)), 1)
             await harness.service.shutdown()

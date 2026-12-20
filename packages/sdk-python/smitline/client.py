@@ -301,7 +301,9 @@ class Smitline:
         """Place a phone call (channel 'phone', ``to`` an E.164 number) or join a meeting
         (channel 'meeting', ``to`` the Zoom, Teams, Google Meet or Daily invite URL, or ``"new"`` for a
         meeting Smitline starts itself, whose link comes back as the call's ``to``); returns the
-        queued call."""
+        queued call. Safe to send again when the answer is lost: a call the same brief has under way
+        comes back (``alreadyStarted``), and another brief for its number or meeting is refused
+        (error code ``call_in_progress``, ``details['callId']``)."""
         return self._transport.start_call(brief)
 
     async def get_call(self, call_id):

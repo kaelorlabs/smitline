@@ -244,6 +244,10 @@ export interface Call {
     otherRequests?: Array<{ callId: string; channel: 'phone' | 'meeting'; id: string; kind?: 'question' | 'task'; text?: string; askedBy?: string; openedAt?: string }>;
   };
   error?: string;
+  /** Only from startCall: the same request had already started this call, which is still under way,
+   * so no second one was placed. `notice` says so in one sentence. */
+  alreadyStarted?: boolean;
+  notice?: string;
 }
 
 export interface ProfilePerson {
@@ -369,7 +373,9 @@ export interface SmitlineOptions {
 export class Smitline {
   constructor(options?: SmitlineOptions);
   checkCall(brief: CallBrief): Promise<CallCheck>;
-  /** Place a phone call or join a meeting; returns the queued call at once. */
+  /** Place a phone call or join a meeting; returns the queued call at once. Safe to send again when
+   * the answer is lost: a call the same brief has under way comes back (alreadyStarted), and another
+   * brief for its number or meeting is refused (error code call_in_progress, details.callId). */
   startCall(brief: CallBrief): Promise<Call>;
   getCall(callId: string): Promise<Call>;
   /** Follow it live with { since }; { only: 'requests' } wakes for requests alone. */

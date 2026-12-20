@@ -18,6 +18,10 @@ from call_result import (
     meeting_facts, phone_facts, result_from_handoff, result_without_conversation,
     transcript_entries,
 )
+from call_repeats import (
+    CALL_IN_PROGRESS, NEW_ROOM_REPEAT_SECONDS, SETUP_WAIT_SECONDS, already_started, destinations_of,
+    in_the_way, same_request, still_being_set_up, would_repeat,
+)
 from call_requests import (
     CONTEXT_LINES, KINDS, MAX_ASKED_BY, MAX_CONTEXT_LINE, MAX_DETAILS, MAX_REPLY_TEXT,
     MAX_REQUEST_TEXT, MAX_REQUESTS, MAX_STATUSES, OPEN_STATES, REQUEST_ID, chat_message, clean,
@@ -147,6 +151,9 @@ class CallContext:
         self.ended = False
         # Outbound phone calls: whether the opening was heard to say it is an AI (None: not heard).
         self.disclosure = None
+        # Where an outbound call goes (call_repeats.destinations_of). While it runs, no other is
+        # started there. Empty for an incoming call, which stands in nobody's way.
+        self.destinations = frozenset()
 
     def credentials(self, provider):
         return self.service.hooks.credentials(self.owner, provider)
@@ -325,6 +332,9 @@ class CallService:
         self._summarizer_factory = summarizer_factory or self._default_summarizer
         self.shutdown_grace = shutdown_grace
         self._contexts = {}
+        # Outbound calls being set up: (owner, destination) -> an event set once the request that
+        # got there first has its call or its refusal (_create).
+        self._starting = {}
         self._tasks = set()
         self._call_tasks = {}  # call id -> the task running it on its line
         self._changed = {}
@@ -482,6 +492,7 @@ class CallService:
         owner = await self.owner_for(request)
         brief, _ = await self._brief(owner, payload)
         line = self.lines.get(brief.channel)
+        under_way, repeat = self._under_way(owner, brief, payload)
         problems = []
         warnings = []
         warn = getattr(line, 'warnings', None)
@@ -492,7 +503,13 @@ class CallService:
                 pass  # a warning is advice: never a reason for the check to fail
         if line is None:
             problems.append(f'{brief.channel} calls are not available on this installation')
+        elif repeat:
+            warnings.append(would_repeat(under_way))
+        elif under_way is not None:
+            problems.append(in_the_way(under_way))
         else:
+            # Only for a call that would be placed, as in create(): these would count the call
+            # already under way against it.
             for step in (lambda: self.hooks.precheck(owner, brief),
                          lambda: line.ready(self.hooks, owner, brief)):
                 try:
@@ -580,6 +597,9 @@ class CallService:
                     brief = CallBrief.from_dict(record.get('brief') or {},
                                                 environ=self.settings(record.get('owner')))
                     context = CallContext(self, call_id, brief, record.get('owner'))
+                    context.destinations = destinations_of(brief)
+                    if self._opened_its_room(call_id):
+                        context.destinations |= destinations_of(dataclasses.replace(brief, to=NEW_ROOM))
             except Exception:
                 context = None
             if context is None:
@@ -627,7 +647,8 @@ class CallService:
                 status, reason = 422, str(error)
             ops_log.event(log, logging.INFO, 'call refused', code=code, httpStatus=status,
                           channel=channel if channel in self.lines else None, reason=reason,
-                          missing=list(getattr(error, 'missing', ())) or None)
+                          missing=list(getattr(error, 'missing', ())) or None,
+                          callId=getattr(error, 'details', {}).get('callId'))
             raise
 
     async def _create(self, payload, *, request=None):
@@ -637,6 +658,80 @@ class CallService:
         if line is None:
             raise CallError(503, 'channel_unavailable',
                             f'{brief.channel} calls are not available on this installation')
+        # One unfinished call per owner to a number or in a meeting. The rule is here because every
+        # start_call of an installation comes to this one daemon, also in a hosted service, which
+        # may run several gateways and API servers but keeps its calls in one daemon; and only the
+        # daemon knows when a call has ended. It comes before the hooks' checks, so a repeat is never
+        # counted, charged, or refused for the limit the call it repeats has used up.
+        destinations = destinations_of(brief)
+        clock = asyncio.get_running_loop().time
+        patience = clock() + SETUP_WAIT_SECONDS
+        while True:
+            # Nothing is awaited between this look and the reservation below: of requests that come
+            # at the same moment, or while the first is being set up, one goes on and the others
+            # wait for its call, or for their turn when it got none.
+            under_way, repeat = self._under_way(owner, brief, payload)
+            if repeat:
+                ops_log.event(log, logging.INFO, 'call already started', callId=under_way['id'],
+                              owner=owner, channel=brief.channel, status=under_way['status'],
+                              seconds=round(self._seconds_since(under_way['createdAt']) or 0))
+                return dict(with_cost(under_way, self.environ), alreadyStarted=True,
+                            notice=already_started(brief))
+            if under_way is not None:
+                raise CallError(409, CALL_IN_PROGRESS, in_the_way(under_way),
+                                callId=under_way['id'], callStatus=under_way['status'])
+            first = next((self._starting[owner, name] for name in destinations
+                          if (owner, name) in self._starting), None)
+            if first is None:
+                break
+            try:
+                await asyncio.wait_for(first.wait(), patience - clock())
+            except asyncio.TimeoutError:
+                raise CallError(503, 'call_start_failed', still_being_set_up(brief)) from None
+        done = asyncio.Event()
+        self._starting.update({(owner, name): done for name in destinations})
+        try:
+            return await self._start(owner, brief, line, corrected, destinations)
+        finally:
+            for name in destinations:
+                del self._starting[owner, name]
+            done.set()
+
+    def _under_way(self, owner, brief, payload):
+        """(record, repeat): the owner's unfinished call to the number or meeting `brief` names, and
+        whether the same request started it; (None, False) when there is none. A call counts while
+        its record is open and its task runs it: the task ends with the call whatever goes wrong, a
+        restart has neither, and so no number stays blocked by a call nobody will finish. Incoming
+        calls, and calls of other owners, are never looked at."""
+        destinations = destinations_of(brief)
+        minutes_given = isinstance(payload, dict) and payload.get('maxMinutes') not in (None, '')
+        other = None
+        for call_id, context in list(self._contexts.items()):
+            if (context.owner != owner or call_id not in self._call_tasks
+                    or not context.destinations & destinations):
+                continue
+            try:
+                record = self.store.get(call_id)
+            except CallNotFound:
+                continue
+            if record['status'] in TERMINAL:
+                continue
+            same = same_request(record['brief'], brief, minutes_given=minutes_given)
+            if brief.to == NEW_ROOM:
+                # Two rooms at once are fine; the same request again soon after means the same room.
+                age = self._seconds_since(record['createdAt']) or 0
+                if same and age <= NEW_ROOM_REPEAT_SECONDS:
+                    return record, True
+            elif same:
+                return record, True
+            elif record['status'] != 'summarizing':
+                # Once the conversation is over and only its result is being written, the number
+                # is free for another call.
+                other = record
+        return other, False
+
+    async def _start(self, owner, brief, line, corrected, destinations):
+        """Check a new outbound call and place it (create() made sure it is not under way)."""
         try:
             await maybe_await(self.hooks.precheck(owner, brief))
             line.ready(self.hooks, owner, brief)
@@ -654,8 +749,10 @@ class CallService:
         carried = self._carried(owner, brief)
         if carried:
             brief = dataclasses.replace(brief, carried=tuple(note_line(item) for item in carried))
+        if room:
+            destinations |= destinations_of(brief)  # its link, for whoever is asked to join it
         record = await self._launch(brief, owner, line.start, direction='outbound', carried=carried,
-                                    corrected=corrected)
+                                    corrected=corrected, destinations=destinations)
         if room:
             # The link the agent gives people: the call's brief carries it as `to` too.
             self._event(record['id'], 'call.room_created', meetingUrl=room)
@@ -682,7 +779,8 @@ class CallService:
         """Record a call someone else placed to us; `start(ctx)` runs it on the line."""
         return await self._launch(brief, owner, start, direction='inbound')
 
-    async def _launch(self, brief, owner, start, *, direction, carried=(), corrected=()):
+    async def _launch(self, brief, owner, start, *, direction, carried=(), corrected=(),
+                      destinations=frozenset()):
         now = self.store.now()
         record = {
             'version': 1,
@@ -708,6 +806,7 @@ class CallService:
             self._event(record['id'], 'call.brief_corrected', **correction)
         await self._call_started(owner, record)
         context = CallContext(self, record['id'], brief, owner)
+        context.destinations = destinations
         self._contexts[record['id']] = context
         task = self._spawn(self._run(start, context), name='call-' + record['id'])
         self._call_tasks[record['id']] = task
@@ -1710,6 +1809,13 @@ class CallService:
             return fallback_result(end_reason, transcript, duration, str(error))
         except Exception as error:
             return fallback_result(end_reason, transcript, duration, type(error).__name__)
+
+    def _opened_its_room(self, call_id):
+        """Whether Smitline opened this meeting's room itself (to: "new")."""
+        try:
+            return any(event['type'] == 'call.room_created' for event in self.store.events(call_id))
+        except (CallNotFound, ValueError):
+            return False
 
     def _meeting_facts(self, record, end_reason, handoff):
         """What a meeting's summarizer is told that its transcript cannot show (meeting_facts):

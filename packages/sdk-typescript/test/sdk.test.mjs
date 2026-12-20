@@ -86,6 +86,19 @@ test('phone calls can be listed, steered, ended, and transferred', async (t) => 
   });
 });
 
+test('a start sent again while its call is under way returns that call, and says so', async (t) => {
+  await withDaemon(t, {}, async ({ colleague, daemon }) => {
+    const brief = { channel: 'phone', to: '+14155550142', objective: 'Book a table' };
+    const call = await colleague.startCall(brief);
+    assert.equal(call.alreadyStarted, undefined);
+    const again = await colleague.startCall(brief);
+    assert.deepEqual([again.id, again.alreadyStarted, typeof again.notice], [call.id, true, 'string']);
+    assert.equal(daemon.state.created, 1);
+    await colleague.waitForCall(call.id, 5);
+    assert.notEqual((await colleague.startCall(brief)).id, call.id);
+  });
+});
+
 test('howTo reads GET /v1/how-to, with the topic and the app asking when given', async (t) => {
   await withDaemon(t, {}, async ({ colleague, daemon }) => {
     assert.equal((await colleague.howTo()).topic, 'overview');
@@ -187,6 +200,7 @@ test('a remote daemon keeps the status, code and details of every refusal', asyn
   const refusals = [
     [402, { code: 'insufficient_credit', message: 'Top up to call.', balance: '4.20', affordableMinutes: 21, topUpUrl: 'https://example.com/wallet' }, RuntimeError],
     [429, { code: 'too_many_active_calls', message: 'One call at a time.', limit: 1 }, RuntimeError],
+    [409, { code: 'call_in_progress', message: 'A call to this number is already in progress.', callId: 'call-0000000000000001', callStatus: 'ringing' }, RuntimeError],
     [403, { code: 'verification_required', message: 'Verify your phone.', verifyUrl: 'https://example.com/verify' }, RuntimeError],
     [401, { code: 'owner_required', message: 'This deployment serves accounts: authenticate as one.' }, RuntimeError],
     [400, { code: 'invalid_owner', message: 'An owner id is lowercase letters, digits, _ and -, at most 64 characters.' }, ValidationError],

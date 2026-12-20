@@ -47,7 +47,8 @@ def register_call_routes(app, service, *, read_json, public_json, sse_poll_inter
     async def create_call(request):
         payload = await read_json(request)
         record = await service.create(payload, request=request)
-        return public_json(record, status=201)
+        # 200 for a request sent again: nothing new was created, this is the call it had started.
+        return public_json(record, status=200 if record.get('alreadyStarted') else 201)
 
     @handle
     async def list_calls(request):

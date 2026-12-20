@@ -220,6 +220,11 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(error, ValidationError)
         self.assertEqual(error.details['missing'][0]['field'], 'objective')
         self.assertIsInstance(_map_http_error(503, {'error': {'code': 'daemon_unavailable'}}, 'x'), StartupError)
+        under_way = _map_http_error(409, {'error': {
+            'code': 'call_in_progress', 'message': 'A call to this number is already in progress.',
+            'callId': 'call-0123456789abcdef', 'callStatus': 'ringing'}}, 'x')
+        self.assertEqual((under_way.code, under_way.details),
+                         ('call_in_progress', {'callId': 'call-0123456789abcdef', 'callStatus': 'ringing'}))
 
 
 if __name__ == '__main__':

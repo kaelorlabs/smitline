@@ -1031,7 +1031,7 @@ class MeetingMachineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_meeting_joined_by_phone_takes_no_machine_and_no_seat(self):
         from test_runtime_daemon import create_payload
-        record, _session = await self.h.join(to='+14388097799,,85951289482#')
+        record, _session = await self.h.join(to='+14388097799,,85951289480#')
         self.assertEqual(self.held(), ([], 0, []))
         self.assertIsNone(self.router.capacity_problem('local'))
         # Its seat is still free: a Zoom meeting takes it, on a machine of its own.
@@ -1041,7 +1041,7 @@ class MeetingMachineTests(unittest.IsolatedAsyncioTestCase):
         # With every seat taken, a meeting with its link and dial-in joins by phone, as one with
         # only its number does; neither makes a machine or waits for a seat.
         linked = await self.h.service.create(meeting_brief(to=ZOOM_LINK, dialIn={'invite': ZOOM_INVITE}))
-        number = await self.h.service.create(meeting_brief(to='+16469313860,,85951289482#'))
+        number = await self.h.service.create(meeting_brief(to='+16469313860,,85951289481#'))
         await until(lambda: self.h.phone.session(linked['id']) and self.h.phone.session(number['id']))
         self.assertEqual([event['reason'] for event in self.h.events(linked, 'call.dial_in')], ['no_seat'])
         self.assertEqual(self.held(), ([zoom.id], 0, [zoom.id]))

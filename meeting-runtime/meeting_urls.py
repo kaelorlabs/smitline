@@ -1,6 +1,6 @@
 """Pure URL recognition, shared by preflight and adapter registry."""
 import re
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 INVITE_ERROR = 'Use a supported HTTPS Zoom, Teams, Google Meet, or Daily meeting invite.'
 MEET_CODE = re.compile(r'^/[a-z]{3}-[a-z]{4}-[a-z]{3}/?$', re.I)
@@ -33,6 +33,24 @@ def platform_for_url(value):
     except (ValueError, TypeError):
         pass
     raise ValueError(INVITE_ERROR)
+
+def meeting_name(value):
+    """The meeting an invite link is for, as (platform, its id): the same for every link to it,
+    whatever passcode, tracking or account parameters a link carries."""
+    platform = platform_for_url(value)
+    url = urlsplit(value)
+    path = [unquote(part) for part in url.path.split('/') if part]
+    if platform == 'zoom':
+        return platform, ZOOM_PATH.fullmatch(url.path)[1]  # its number, in an invite or the web client's address
+    if platform == 'teams':
+        if path[0] == 'meet':
+            return platform, path[1]
+        # /l/meetup-join/<chat>/<message>: meetings in one channel share the chat and differ in the
+        # message; a meeting with a chat of its own has 0 there.
+        return platform, path[2], path[3] if len(path) > 3 else '0'
+    if platform == 'meet':
+        return platform, path[0].lower()
+    return platform, url.hostname, path[0]
 
 def normalize_url(value):
     platform = platform_for_url(value)

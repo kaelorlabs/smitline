@@ -756,9 +756,13 @@ class SettingsStayWithTheirOwnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('SMITLINE_ALLOWED_CALLING_CODES',
                          ' '.join((await self.checked('local', brief(to=uk)))['problems']))
         # Owner A allows one call a day per number, counting only its own calls.
-        await self.dial('local', to='+14155550160')
+        async def called(owner):
+            record, _, _ = await self.dial(owner, to='+14155550160')
+            await self.h.service.end(record['id'], owner=owner)
+            await self.h.service.wait(record['id'], owner=owner, timeout=5)
+        await called('local')
         self.assertTrue((await self.checked(A, brief(to='+14155550160')))['ok'])
-        await self.dial(A, to='+14155550160')
+        await called(A)
         refused = await self.checked(A, brief(to='+14155550160'))
         self.assertIn('SMITLINE_MAX_CALLS_PER_NUMBER', ' '.join(refused['problems']))
         self.assertTrue((await self.checked('local', brief(to='+14155550160')))['ok'])
@@ -893,7 +897,9 @@ class UsageIsRecordedOnceTests(unittest.IsolatedAsyncioTestCase):
         self.d.hooks.refuse_start = None
         status, payload = await self.start(A)
         self.assertEqual(status, 201, payload)
-        # The one that was placed counts.
+        # The one that was placed counts, once it is over (until then it is the same call).
+        self.d.line.gate(payload['id']).set()
+        await self.d.service.wait(payload['id'], owner=A, timeout=5)
         status, payload = await self.start(A)
         self.assertEqual((status, payload['error']['code']), (403, 'too_many_calls_to_number'))
 

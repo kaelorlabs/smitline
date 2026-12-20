@@ -395,6 +395,8 @@ export class Smitline {
   /**
    * Place a phone call (channel 'phone', `to` an E.164 number) or join a meeting
    * (channel 'meeting', `to` the Zoom, Teams, or Google Meet invite URL); returns the queued call.
+   * Safe to send again when the answer is lost: a call the same brief has under way comes back
+   * (alreadyStarted), and another brief for its number or meeting is refused (call_in_progress).
    */
   async startCall(brief) {
     return this._transport.startCall(brief);

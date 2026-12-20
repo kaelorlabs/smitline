@@ -295,7 +295,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         # A model Smitline has no price for is not used: the call keeps the default.
         self.h.env['SMITLINE_VOICE_MODEL'] = 'gpt-realtime-2.1'
         with self.assertLogs('colleague.voice', 'WARNING'):
-            record, session = await self.h.dial()
+            record, session = await self.h.dial(to='+14155550143')
             ws, live, task = await self.h.connect(record, session)
         self.assertEqual(live.config['model'], 'gpt-live-1.1')
         ws.push({'event': 'stop'})
