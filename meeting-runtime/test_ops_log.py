@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import ops_log
 from join_diagnostics import describe_page, page_place, watch_join
@@ -406,6 +407,25 @@ class SupervisorProblemTests(unittest.TestCase):
         self.assertNotIn('never logged', json.dumps(fields))
         self.assertEqual(noted[0][0], 'mtg-1')
         self.assertEqual(noted[0][1]['stage'], 'needs_attention')
+
+
+    def test_a_meeting_that_cannot_hear_smitline_is_logged_once(self):
+        import meeting_supervisor
+        note = meeting_supervisor.ProductionMeetingSupervisor._note_silence
+        session, silent, now = SimpleNamespace(id='mtg-1', owner='acct_1'), {}, [100.0]
+        blocked = {'stage': 'live', 'microphoneState': 'blocked', 'platform': 'zoom',
+                   'error': 'Microphone unavailable. Check the meeting microphone permissions.'}
+        with mock.patch.object(meeting_supervisor, 'time', SimpleNamespace(monotonic=lambda: now[0])), \
+                self.assertLogs('smitline.meetings', 'WARNING') as logs:
+            for health, seconds in ((dict(blocked, stage='connecting_audio'), 60), (blocked, 10),
+                                    (dict(blocked, microphoneState='open'), 1),   # it opened: start anew
+                                    (blocked, 10), (blocked, 4), (blocked, 1), (blocked, 60), (blocked, 60)):
+                note(None, session, health, silent)
+                now[0] += seconds
+        [line] = logs.records
+        self.assertEqual(line.getMessage(), 'nobody in the meeting can hear Smitline')
+        fields = ops_log.fields_of(line)
+        self.assertEqual((fields['meetingId'], fields['owner'], fields['platform']), ('mtg-1', 'acct_1', 'zoom'))
 
 
 class DaemonProblemTests(unittest.TestCase):

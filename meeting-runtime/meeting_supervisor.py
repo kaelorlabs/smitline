@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import secrets
+import time
 
 from meeting_finalizer import MeetingFinalizer, archive_dir, load_finalization
 from meeting_lifecycle import AGENT_ENDINGS
@@ -53,6 +54,8 @@ STAGE_TO_STATE = {
     'waiting_for_admission': 'waiting_for_admission',
     'live': 'live',
 }
+# A microphone shut this long in a meeting Smitline is in is worth a line in the log.
+SILENT_SECONDS = 15.0
 TERMINAL_STAGES = frozenset({
     'meeting_ended', 'finished', 'authentication_required', 'needs_attention',
     'api_error', 'closed_without_final_usage',
@@ -808,6 +811,7 @@ class ProductionMeetingSupervisor:
 
     async def _watch(self, session):
         ended = {}  # once the meeting reported its end while its bot was still in the meeting
+        silent = {}  # since when nobody in the meeting can hear Smitline (_note_silence)
         try:
             while True:
                 await asyncio.sleep(self.poll_interval)
@@ -830,6 +834,7 @@ class ProductionMeetingSupervisor:
                         health = await self.health.fetch()
                 if not health:
                     continue
+                self._note_silence(session, health, silent)
                 if await self._apply_health(session, health, ended):
                     return
         except asyncio.CancelledError:
@@ -899,6 +904,21 @@ class ProductionMeetingSupervisor:
         if stage in COMPLETE_REASONS and health.get('endReason') in AGENT_ENDINGS:
             reason = health['endReason']  # the agent left: why, not just that it ended
         await self._complete_handoff(session, reason, partial=stage not in COMPLETE_REASONS)
+
+    def _note_silence(self, session, health, silent):
+        """Once per meeting, in the log: Smitline is in, but its microphone has not opened, so nobody
+        hears it. The meeting goes on (it listens, and tries the microphone again), so nothing else
+        would say so: a whole Zoom meeting went by like that in a test (2026-12-19)."""
+        if health.get('stage') != 'live' or health.get('microphoneState') != 'blocked':
+            silent.pop('since', None)
+            return
+        now = time.monotonic()
+        if silent.get('logged') or now - silent.setdefault('since', now) < SILENT_SECONDS:
+            return
+        silent['logged'] = True
+        ops_log.event(log, logging.WARNING, 'nobody in the meeting can hear Smitline',
+                      meetingId=getattr(session, 'id', None), owner=getattr(session, 'owner', None),
+                      platform=health.get('platform'), error=health.get('error'))
 
     def _note_problem(self, session, health):
         """A meeting that stopped before it finished: log what its last /health said (the stage,

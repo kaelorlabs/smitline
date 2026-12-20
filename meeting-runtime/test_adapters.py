@@ -90,6 +90,69 @@ class BrowserCase(unittest.IsolatedAsyncioTestCase):
             url = 'https://zoom.us/j/123'
         return create_adapter(url, self.page, self.stop, self.stages.append)
 
+class ToolbarInAWindow(BrowserCase):
+    """Zoom's toolbar as in a real meeting: the browser's window is 720 high, the page in it is not,
+    Playwright knows no size for it (viewport_size is None), and the toolbar slides below the page
+    while the pointer rests. Pointing at 712 then moved nothing: Smitline joined and stayed muted for
+    the whole meeting, and never saw who was there (2026-12-19)."""
+    ZOOM_TOOLBAR = '''
+      <style>body { margin: 0; height: 100vh; overflow: hidden }
+        #toolbar { position: fixed; left: 0; right: 0; bottom: -52px; height: 48px; transition: bottom .2s }
+        #toolbar.up { bottom: 0 }</style>
+      <div id="toolbar">
+        <button id="mic" aria-label="unmute my microphone">mic</button>
+        <button id="cam" aria-label="start my video">cam</button>
+        <button id="people" aria-label="open the participants list pane,[2] particpants">people</button>
+        <button id="leave" aria-label="Leave">leave</button>
+      </div><div id="list"></div>
+      <script>
+        window.shortcuts = 0;
+        let rest = null;
+        const toolbar = document.querySelector('#toolbar'), swap = (id, one, other) => {
+          const button = document.querySelector(id);
+          button.onclick = () => button.setAttribute('aria-label', button.getAttribute('aria-label') === one ? other : one);
+        };
+        document.addEventListener('mousemove', () => {
+          toolbar.className = 'up'; clearTimeout(rest); rest = setTimeout(() => { toolbar.className = ''; }, 600);
+        });
+        document.addEventListener('keydown', () => { window.shortcuts += 1; });
+        swap('#mic', 'unmute my microphone', 'mute my microphone');
+        swap('#cam', 'start my video', 'stop my video');
+        document.querySelector('#people').onclick = () => {
+          document.querySelector('#list').innerHTML = '<span class="participants-item__display-name">Smith Lee</span>';
+        };
+      </script>'''
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        context = await self.browser.new_context(no_viewport=True)
+        self.page = await context.new_page()
+        session = await context.new_cdp_session(self.page)
+        window = await session.send('Browser.getWindowForTarget')
+        await session.send('Browser.setWindowBounds', {'windowId': window['windowId'],
+                                                       'bounds': {'width': 1279, 'height': 632}})
+        await self.page.set_content(self.ZOOM_TOOLBAR)
+        for _ in range(50):
+            if await self.page.evaluate('innerHeight') <= 632:
+                break
+            await asyncio.sleep(.05)
+
+    async def test_zoom_controls_work_after_its_toolbar_has_slid_away(self):
+        self.assertIsNone(self.page.viewport_size)
+        height = await self.page.evaluate('innerHeight')
+        self.assertLessEqual(height, 632)
+        out_of_reach = await self.page.locator('#mic').evaluate('button => button.getBoundingClientRect().y')
+        self.assertGreater(out_of_reach, height)
+        a = self.adapter(False)
+        await a.unmute()
+        self.assertEqual(await a.get_microphone_state(), 'open')
+        await asyncio.sleep(1)  # it slides away again
+        await a.enable_camera()
+        self.assertEqual(await a.get_camera_state(), 'on')
+        await asyncio.sleep(1)
+        self.assertEqual(await a.get_participant_names(), ['Smith Lee'])
+        self.assertEqual(await self.page.evaluate('window.shortcuts'), 0)  # its buttons, not the shortcuts
+
 class BrowserFixtures(BrowserCase):
     async def test_teams_lobby_is_not_admission(self):
         await self.page.route('**/*', lambda route: route.fulfill(body='<p>Please wait, someone will let you in</p><button>Leave</button><button>Unmute</button>', content_type='text/html'))
@@ -222,6 +285,59 @@ class BrowserFixtures(BrowserCase):
         self.assertEqual(await a.get_microphone_state(), 'open')
         await a.mute()
         self.assertEqual(await a.get_microphone_state(), 'muted')
+
+    async def test_zoom_tries_its_shortcut_only_when_a_press_did_nothing(self):
+        # A machine that is busy joining shows the microphone open a second after the click: the
+        # shortcut, pressed sooner, closed it again and nobody heard Smitline.
+        await self.page.set_content('''
+          <button aria-label="unmute my microphone">mic</button>
+          <script>
+            window.shortcuts = 0;
+            const mic = document.querySelector('button');
+            const turn = () => setTimeout(() => mic.setAttribute('aria-label',
+              mic.getAttribute('aria-label').startsWith('unmute') ? 'mute my microphone' : 'unmute my microphone'), 1000);
+            mic.onclick = turn;
+            document.addEventListener('keydown', event => {
+              if (event.altKey && event.key.toLowerCase() === 'a') { window.shortcuts += 1; turn(); }
+            });
+          </script>
+        ''')
+        a = self.adapter(False)
+        await a.unmute()
+        await asyncio.sleep(1.2)
+        self.assertEqual(await a.get_microphone_state(), 'open')
+        self.assertEqual(await self.page.evaluate('window.shortcuts'), 0)
+
+    async def test_zoom_says_so_when_the_microphone_stays_shut(self):
+        await self.page.set_content('<button aria-label="unmute my microphone">mic</button>')
+        with mock.patch.object(adapters, 'ZOOM_MICROPHONE_SECONDS', 0.5), \
+                mock.patch.object(adapters, 'ZOOM_MICROPHONE_FOLLOWS_SECONDS', 0.3), \
+                self.assertRaisesRegex(RuntimeError, 'Zoom microphone could not be confirmed open'):
+            await self.adapter(False).unmute()
+
+    async def test_a_control_that_changes_while_it_is_read_is_not_waited_for(self):
+        # Zoom's camera button turned from Start Video to Stop Video between two questions, and the
+        # second waited 30 seconds for the first label (2026-12-19).
+        await self.page.set_content('''
+          <button id="mic">x</button><button id="cam">x</button><button id="teams">x</button>
+          <script>
+            const labels = {mic: ['mute my microphone', 'unmute my microphone'],
+                            cam: ['start my video', 'stop my video'],
+                            teams: ['Turn camera on', 'Turn camera off']};
+            let turn = 0;
+            const flip = () => { turn = 1 - turn; for (const id in labels)
+              document.getElementById(id).setAttribute('aria-label', labels[id][turn]); };
+            flip(); setInterval(flip, 3);
+          </script>
+        ''')
+        zoom, teams = self.adapter(False), self.adapter()
+        began = asyncio.get_running_loop().time()
+        for _ in range(60):
+            self.assertIn(await zoom.get_microphone_state(), ('open', 'muted'))
+            self.assertIn(await zoom.get_camera_state(), ('on', 'off'))
+        self.assertLess(asyncio.get_running_loop().time() - began, 5)
+        # Teams' takes a few questions still, each with its limit.
+        await asyncio.wait_for(teams.get_camera_state(), 5)
 
     async def test_zoom_ignores_stale_hidden_microphone_control(self):
         await self.page.set_content('''

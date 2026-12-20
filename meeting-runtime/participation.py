@@ -16,6 +16,10 @@ BYTES_PER_SECOND = 24000 * 2  # GPT-Live's meeting voice: 24 kHz, 16-bit, mono
 INTERRUPT_MIN_SPEECH_MS = 500
 INTERRUPT_MIN_QUEUED = 0.25
 INTERRUPT_SETTLE = 0.35
+# A microphone that does not open when the voice starts is tried again this often, this many times: a
+# control that was not there yet, or a slow machine, must not leave Smitline silent for the meeting.
+OPEN_AGAIN_SECONDS = 5.0
+OPEN_TRIES = 12
 
 
 def _waiting(queue):
@@ -51,6 +55,9 @@ class Participation:
         self.audible_queued = 0
         self.lock = asyncio.Lock()
         self.platform_ready = False
+        # Tries to open the microphone so far, and when the next one is due: None once it was open
+        # (a mute after that is the host's, and stays) or when they are used up.
+        self._open_tries, self._open_again_at = 0, None
         self.interrupt_settle = INTERRUPT_SETTLE
         self._their_words = None  # [start_ms, end_ms] of what someone in the meeting says now
         self._interrupt_check = None
@@ -91,6 +98,7 @@ class Participation:
 
     def _arm_platform_microphone(self):
         self.platform_ready = True
+        self._open_again_at = None
         self.state['microphoneState'] = 'open'
         self.state.pop('error', None)
 
@@ -100,15 +108,26 @@ class Participation:
             if await self.adapter.get_microphone_state() != 'open':
                 raise RuntimeError('Microphone opening could not be confirmed')
             self._arm_platform_microphone()
-        except Exception:
+            if self._open_tries and self.record is not None:
+                self.record.event('microphone_opened', tries=self._open_tries + 1)
+        except Exception as error:
             self.platform_ready = False
+            self._open_tries += 1
+            self._open_again_at = (self.clock() + OPEN_AGAIN_SECONDS if self._open_tries < OPEN_TRIES
+                                   else None)
+            if self._open_tries == 1:
+                reason = (str(error).splitlines() or [''])[0][:200] or type(error).__name__
+                print(f'The meeting microphone did not open: {reason}', flush=True)
+                if self.record is not None:
+                    self.record.event('microphone_unavailable', reason=reason)
             self.state.update(microphoneState='blocked', floorState='platform_muted')
             self.state['error'] = 'Microphone unavailable. Check the meeting microphone permissions.'
             if self.on_presence:
                 self.on_presence()
 
     async def platform_microphone_changed(self, actual):
-        """Respect a host mute. Resume playback only after the operator unmutes."""
+        """Respect a host mute. Resume playback only after the operator unmutes. A microphone that
+        never opened was not muted by anyone: it is tried again."""
         if actual == 'open':
             if self.platform_ready:
                 return False
@@ -117,7 +136,14 @@ class Participation:
                 self.on_presence()
             return True
         if not self.platform_ready:
-            return await self.accept_host_unmute(actual)
+            if await self.accept_host_unmute(actual):
+                return True
+            if self._open_again_at is None or self.clock() < self._open_again_at:
+                return False
+            await self._open_platform_microphone()
+            if self.platform_ready and self.on_presence:
+                self.on_presence()
+            return self.platform_ready
         self.platform_ready = False
         async with self.lock:
             self._discard_pending()

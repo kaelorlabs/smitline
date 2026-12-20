@@ -19,7 +19,7 @@ what to do, and is not left waiting on a page nobody reads.
 import asyncio
 import re
 
-from adapters_base import AuthenticationRequired, JoinRefused
+from adapters_base import AuthenticationRequired, JoinRefused, wake_controls
 from zoom_controls import microphone_is_muted
 
 # How long Zoom's page may go on showing nothing Smitline knows before it is loaded once more, and
@@ -267,15 +267,6 @@ async def press_join(page, name, passcode, *, sleep=asyncio.sleep, wait=3.0):
     return False
 
 
-async def reveal_toolbar(page):
-    """Zoom hides its toolbar when nothing moves; the pointer brings it back. Two points, so it moves
-    even when it already rests where the last control left it."""
-    viewport = page.viewport_size or {'width': 1280, 'height': 720}
-    x, bottom = viewport['width'] / 2, max(1, viewport['height'] - 8)
-    await page.mouse.move(x, max(1, bottom - 40))
-    await page.mouse.move(x, bottom)
-
-
 async def connect_audio(page, stop):
     """Join computer audio, and leave the microphone muted (the voice opens it to speak)."""
     by_computer = page.get_by_role(
@@ -289,7 +280,7 @@ async def connect_audio(page, stop):
         muted = await microphone_is_muted(page)
         if muted:
             return
-        await reveal_toolbar(page)
+        await wake_controls(page)
         try:
             if await by_computer.is_visible():
                 await by_computer.click(timeout=2000)

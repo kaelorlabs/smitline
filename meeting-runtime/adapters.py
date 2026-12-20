@@ -3,10 +3,11 @@ import asyncio
 import contextlib
 import re
 from urllib.parse import urlsplit
-from adapters_base import MeetingPlatformAdapter, Capabilities, AuthenticationRequired, GuestRefused
+from adapters_base import (MeetingPlatformAdapter, Capabilities, AuthenticationRequired, GuestRefused,
+                           wake_controls)
 from meeting_urls import platform_for_url, normalize_url
-from zoom_controls import accept_host_unmute, microphone_is_muted
-from zoom_join import join_zoom, connect_audio, reveal_toolbar
+from zoom_controls import CAMERA as ZOOM_CAMERA, accept_host_unmute, control_state, microphone_is_muted
+from zoom_join import join_zoom, connect_audio
 
 async def visible(locator):
     return await locator.count() > 0 and await locator.first.is_visible()
@@ -52,6 +53,9 @@ LEAVE_OUT_SECONDS = 3.0
 ZOOM_CAMERA_READY_SECONDS = 4.0
 ZOOM_CAMERA_FOLLOWS_SECONDS = 2.5
 ZOOM_CAMERA_TRIES = 3
+# Zoom's microphone: how long it may take to follow a press, and how long to go on trying.
+ZOOM_MICROPHONE_FOLLOWS_SECONDS = 1.5
+ZOOM_MICROPHONE_SECONDS = 5.0
 # Zoom's toolbar button, then the confirmation it opens. A host's confirmation also offers "End
 # Meeting for All", which is never clicked.
 ZOOM_LEAVE = re.compile(r'^leave(?: meeting)?(?:\s*\([^)]*\))?$', re.I)
@@ -93,9 +97,7 @@ class ZoomAdapter(MeetingPlatformAdapter):
         (Zoom web client markup as Recall.ai's Zoom bot guide reads it, June 2026.)"""
         names = self.page.locator('.participants-item__display-name')
         if not await names.count():
-            # Zoom hides its toolbar when idle; pointer movement brings it back.
-            viewport = self.page.viewport_size or {'width': 1280, 'height': 720}
-            await self.page.mouse.move(viewport['width'] / 2, max(1, viewport['height'] - 8))
+            await wake_controls(self.page)
             button = self.page.get_by_role(
                 'button', name=re.compile(r'^open the participants list', re.I), include_hidden=True).first
             try:
@@ -122,43 +124,40 @@ class ZoomAdapter(MeetingPlatformAdapter):
         return 'unknown' if state is None else ('muted' if state else 'open')
     async def _set_mute(self, muted):
         desired = 'muted' if muted else 'open'
-        if await self.get_microphone_state() == desired:
-            return
         label = r'^mute(?: my microphone)?(?:\s*\([^)]*\))?$' if muted else r'^unmute(?: my microphone)?(?:\s*\([^)]*\))?$'
-        # Zoom hides its meeting toolbar after a short idle period. The button
-        # remains in the accessibility tree, but Playwright cannot click it
-        # until pointer movement reveals the controls.
-        viewport = self.page.viewport_size or {'width': 1280, 'height': 720}
-        await self.page.mouse.move(viewport['width'] / 2, max(1, viewport['height'] - 8))
         buttons = self.page.get_by_role(
             'button', name=re.compile(label, re.I), include_hidden=True)
+        clock = asyncio.get_running_loop().time
+        deadline, use_shortcut = clock() + ZOOM_MICROPHONE_SECONDS, False
+        while not await self._microphone_is(desired):
+            if clock() >= deadline:
+                raise RuntimeError(f'Zoom microphone could not be confirmed {desired}')
+            # Its button, and when that does nothing (a click can land on a stale copy of the toolbar),
+            # Zoom's shortcut. Both switch the microphone over, so the next press waits until the
+            # last one has had its time: pressed sooner, it undid one that was only slow.
+            if use_shortcut or not await self._press_one_of(buttons):
+                await self.page.keyboard.press('Alt+A')
+            use_shortcut = not use_shortcut
+            await until(lambda: self._microphone_is(desired), ZOOM_MICROPHONE_FOLLOWS_SECONDS)
+    async def _microphone_is(self, state):
+        return await self.get_microphone_state() == state
+    async def _press_one_of(self, buttons):
+        """Press the first of these toolbar buttons that can be pressed; False when none can."""
+        await wake_controls(self.page)
         for button in await buttons.all():
-            if await button.is_visible() and await button.is_enabled():
-                try:
+            with contextlib.suppress(Exception):
+                if await button.is_visible() and await button.is_enabled(timeout=500):
                     await button.click(timeout=1500)
-                    break
-                except Exception:
-                    continue
-        for _ in range(8):
-            if await self.get_microphone_state() == desired:
-                return
-            await asyncio.sleep(.1)
-        # A click can return successfully against a stale Zoom toolbar node
-        # without changing the microphone. Verify the state and use Zoom's
-        # in-meeting shortcut whenever the click was absent or ineffective.
-        await self.page.keyboard.press('Alt+A')
-        for _ in range(20):
-            if await self.get_microphone_state() == desired:
-                return
-            await asyncio.sleep(.1)
-        raise RuntimeError(f'Zoom microphone could not be confirmed {desired}')
+                    return True
+        return False
     async def mute(self): await self._set_mute(True)
     async def unmute(self): await self._set_mute(False)
     async def accept_unmute_request(self):
         # The host's "Ask to unmute" is an explicit request, so accepting keeps host mute authoritative.
         return await accept_host_unmute(self.page)
     async def get_camera_state(self):
-        return await _camera_state(self.page, zoom=True)
+        state, enabled = await control_state(self.page, ZOOM_CAMERA)
+        return 'unknown' if state is None else state if enabled else 'blocked'
     async def enable_camera(self):
         await self._set_camera(True)
     async def disable_camera(self):
@@ -177,7 +176,7 @@ class ZoomAdapter(MeetingPlatformAdapter):
         for _attempt in range(ZOOM_CAMERA_TRIES):
             if await self._camera_is(desired):
                 return
-            await self._reveal_toolbar()
+            await wake_controls(self.page)
             try:
                 await button.click(timeout=1500)
             except Exception:
@@ -225,8 +224,6 @@ class ZoomAdapter(MeetingPlatformAdapter):
     async def has_ended(self):
         body = (await self.page.locator('body').inner_text()).lower()
         return text_says(body, ZOOM_ENDED)
-    async def _reveal_toolbar(self):
-        await reveal_toolbar(self.page)
     async def _out(self, *, controls=True):
         """The page shows Smitline is no longer in the meeting: Zoom says so, its address left the
         meeting, or (controls) none of the meeting's toolbar is on the page any more."""
@@ -248,7 +245,7 @@ class ZoomAdapter(MeetingPlatformAdapter):
             return
         confirm = self.page.get_by_role('button', name=ZOOM_CONFIRM_LEAVE)
         for _attempt in range(2):
-            await self._reveal_toolbar()
+            await wake_controls(self.page)
             # Leave Meeting, when the confirmation is open already; the last one, as Zoom draws
             # its popover after the toolbar.
             if not await self._click_confirmation(confirm):
@@ -350,7 +347,7 @@ class TeamsAdapter(MeetingPlatformAdapter):
     async def mute(self): await self._set_mute(True)
     async def unmute(self): await self._set_mute(False)
     async def get_camera_state(self):
-        return await _camera_state(self.page, zoom=False)
+        return await _camera_state(self.page)
     async def enable_camera(self):
         await self._set_camera(True)
     async def disable_camera(self):
@@ -632,9 +629,7 @@ class MeetAdapter(MeetingPlatformAdapter):
         """Leave, and raise unless Meet then shows Smitline left. Once out, returns at once."""
         if await self._out():
             return
-        # Meet can hide its toolbar while the pointer is still.
-        viewport = self.page.viewport_size or {'width': 1280, 'height': 720}
-        await self.page.mouse.move(viewport['width'] / 2, max(1, viewport['height'] - 8))
+        await wake_controls(self.page)
         problem = None
         try:
             await self.controller.leave(self.page)
@@ -654,42 +649,34 @@ def create_adapter(url, page, stop, stage):
     return REGISTRY[platform_for_url(url)](page, stop, stage)
 
 
-async def _camera_state(page, *, zoom):
-    if zoom:
-        pairs = (
-            ('off', r'^(?:start video|start my video)(?:\s*\([^)]*\))?$'),
-            ('on', r'^(?:stop video|stop my video)(?:\s*\([^)]*\))?$'),
-        )
-    else:
-        pairs = (
-            ('off', r'^turn (?:camera|video) on(?:\s*\([^)]*\))?$'),
-            ('on', r'^turn (?:camera|video) off(?:\s*\([^)]*\))?$'),
-        )
-        switch = page.get_by_role('switch', name=re.compile(r'camera|video', re.I))
-        if await visible(switch):
-            try:
-                checked = await switch.first.is_checked()
-            except Exception:
-                return 'unknown'
-            enabled = await switch.first.is_enabled()
-            if not enabled:
-                return 'blocked'
-            return 'on' if checked else 'off'
+async def _camera_state(page):
+    """Teams' camera: a switch on its pre-join page, a button in the meeting."""
+    pairs = (
+        ('off', r'^turn (?:camera|video) on(?:\s*\([^)]*\))?$'),
+        ('on', r'^turn (?:camera|video) off(?:\s*\([^)]*\))?$'),
+    )
+    switch = page.get_by_role('switch', name=re.compile(r'camera|video', re.I))
+    if await visible(switch):
+        try:
+            checked = await switch.first.is_checked(timeout=1000)
+            enabled = await switch.first.is_enabled(timeout=1000)
+        except Exception:
+            return 'unknown'
+        if not enabled:
+            return 'blocked'
+        return 'on' if checked else 'off'
     for state, label in pairs:
-        buttons = page.get_by_role('button', name=re.compile(label, re.I), include_hidden=zoom)
+        buttons = page.get_by_role('button', name=re.compile(label, re.I))
         for button in await buttons.all():
+            # With time limits: a button whose label has just changed is not there any more.
             try:
-                if zoom:
-                    name = (await button.get_attribute('aria-label') or await button.inner_text()).lower()
-                    if 'all' in name:
-                        continue
-                else:
-                    if not await button.is_visible():
-                        continue
-                    name = (await button.get_attribute('aria-label') or await button.inner_text()).lower()
-                    if 'all' in name:
-                        continue
-                if not await button.is_enabled():
+                if not await button.is_visible():
+                    continue
+                name = (await button.get_attribute('aria-label', timeout=1000)
+                        or await button.inner_text(timeout=1000)).lower()
+                if 'all' in name:
+                    continue
+                if not await button.is_enabled(timeout=1000):
                     return 'blocked'
                 return state
             except Exception:
