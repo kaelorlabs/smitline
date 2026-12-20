@@ -16,6 +16,7 @@
 - **Zoom: a page Smitline does not know is loaded once more after 30 seconds and given up after 75**, instead of ten minutes. What the page said is kept in the meeting's own archive (`says`), never in a log.
 - **Google Meet: the guest's way in is taken when there is one.** Meet now offers "Continue as guest" beside "Sign in to join"; the second was read as a refusal.
 - **A finished call says what the reasoning model did, step by step.** `usage.backendSteps` has one entry for each of its responses: when it started, how long it took, its tokens and the tools it called, never what was said. It shows where a slow answer came from, which the call's totals could not.
+- **Very long avatars and field names are checked quickly.** Two text checks took seconds on some long inputs: an 80 KB avatar up to 27 s, a 20,000-letter field name 4 s. Both now take milliseconds, and accept and refuse the same as before.
 - **A slow first start no longer ends a meeting.** The sound system got five seconds to start, which a new machine with a cold disk can miss; it gets 30.
 
 ## 0.3.20 — 2026-12-13
