@@ -25,8 +25,10 @@ AVATAR_MEDIA_TYPES = {
     'image/webp': ('.webp',),
     'image/svg+xml': ('.svg',),
 }
+# An event attribute starts a name (after a space, quote, slash or colon), so the \b keeps
+# the scan linear on text such as "ononon...".
 _SVG_UNSAFE = re.compile(
-    r'<script|javascript:|on\w+\s*=|<foreignobject', re.IGNORECASE)
+    r'<script|javascript:|\bon\w+\s*=|<foreignobject', re.IGNORECASE)
 JOINING_STAGES = frozenset({
     'starting', 'opening_meeting', 'joining', 'waiting_for_admission', 'admitted',
     'connecting_audio',
