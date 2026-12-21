@@ -41,7 +41,8 @@ from listening import AudioTap
 from live_sip import LiveSideband, LiveSipClient, LiveSipError, openai_sip_uri, sip_session
 from twilio_client import client_for, dial_twiml, sip_dial_twiml, stream_twiml
 from voice_core import (
-    PCMU8, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
+    PCMU8, LIVE_URL, LiveSession, backend_usage_from, function_call_from, live_endpoint, live_model,
+    session_config,
 )
 
 
@@ -521,6 +522,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self.backend_tokens = {'input': 0, 'cached': 0, 'output': 0, 'webSearches': 0}
         self.backend_model = None
         self.voice_model = None  # the GPT-Live model of its voice sessions (config)
+        self.live_endpoint = None  # {'url', 'apiKey'} of a custom voice endpoint (config)
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
         self.greet_name = None  # the owner's first name for the hello, on a call to their own phone
         self.other_name = None  # the other side's full name, when the profile or brief knows it
@@ -609,6 +611,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         notes = voice_notes(profile, contact, session, owner)
         self.backend_model = env.get('SMITLINE_PHONE_BACKEND_MODEL') or DEFAULT_BACKEND_MODEL
         self.voice_model = live_model(env)
+        self.live_endpoint = live_endpoint(env)
         hold = self.can_hold()
         seed = voice_input(notes)
         if resume_note:
@@ -751,7 +754,11 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
 
     async def _connect_voice(self, config):
         """Start a GPT-Live session; None (and the call marked failed) when it cannot start."""
-        manager = self.line.live_factory(self.api_key, config)
+        if self.live_endpoint:
+            manager = self.line.live_factory(self.live_endpoint['apiKey'], config,
+                                             url=self.live_endpoint['url'])
+        else:
+            manager = self.line.live_factory(self.api_key, config)
         try:
             live = await asyncio.wait_for(manager.__aenter__(), LIVE_CONNECT_TIMEOUT)
         except Exception as error:
@@ -1877,7 +1884,7 @@ class PhoneLine:
         self.twilio_factory = twilio_factory or client_for
         self.hold_listener_factory = hold_listener_factory
         self.hold_judge_factory = hold_judge_factory
-        self.live_factory = live_factory or (lambda key, config: LiveSession(key, config))
+        self.live_factory = live_factory or (lambda key, config, url=LIVE_URL: LiveSession(key, config, url=url))
         self.sip_client_factory = sip_client_factory or (lambda key: LiveSipClient(key))
         self.sideband_factory = sideband_factory or (lambda key, session_id: LiveSideband(key, session_id))
         self.status_grace = status_grace
