@@ -356,6 +356,7 @@ async function callCommand(args) {
     }
     const call = await client.startCall(brief);
     const target = call.brief || brief;
+    if (call.notice) progress(call.notice); // the same command had already started it
     progress(target.channel === 'meeting'
       ? `Joining the meeting (call ${call.id}).`
       : `Calling ${formatPhone(target.to)} (call ${call.id}).`);

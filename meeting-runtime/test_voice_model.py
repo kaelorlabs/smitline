@@ -87,6 +87,7 @@ class MeetingVoiceModelTests(unittest.TestCase):
             record = mock.Mock()
             with mock.patch.object(bridge, 'record', record), \
                     mock.patch.object(bridge, 'archive_door', ArchiveDoor()), \
+                    mock.patch.object(bridge, 'backend_steps', bridge.BackendSteps()), \
                     mock.patch.object(bridge, 'state', {'stage': 'finished', 'usage_seconds': 61}):
                 bridge.close_record(runtime)
             used.append(record.close.call_args.kwargs['usage'])

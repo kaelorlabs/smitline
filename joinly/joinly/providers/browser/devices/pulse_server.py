@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 _RUNTIME_ENV_VAR = "PULSE_RUNTIME_PATH"
 _SERVER_ENV_VAR = "PULSE_SERVER"
 _AUTOSPAWN_ENV_VAR = "PULSE_DISABLE_AUTOSPAWN"
+# Smitline: the first start on a new machine reads PulseAudio from a disk that is still cold.
+_START_SECONDS = 30
 
 
 class PulseServer(PulseModuleManager):
@@ -58,7 +60,7 @@ class PulseServer(PulseModuleManager):
         )
 
         try:
-            await asyncio.wait_for(_wait_for_server(self.socket_path), timeout=5)
+            await asyncio.wait_for(_wait_for_server(self.socket_path), _START_SECONDS)
         except TimeoutError as e:
             msg = "PulseAudio server did not start in time"
             logger.error(msg)  # noqa: TRY400

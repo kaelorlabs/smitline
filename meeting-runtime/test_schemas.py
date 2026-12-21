@@ -1,10 +1,11 @@
+import time
 import unittest
 
 from agent_sessions import MeetingSession, upgrade_legacy_session
 from context_handoff import ContextHandoff
 from events import ColleagueEvent
 from meeting_handoff import MeetingHandoff
-from schema_validation import field_name_is_secret, reject_secrets
+from schema_validation import field_name_is_secret, field_tokens, reject_secrets
 
 
 ZOOM_URL = 'https://us05web.zoom.us/j/123?pwd=x'
@@ -223,6 +224,18 @@ class SchemaValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reject_secrets({'nested': {'ssh_key': 'abc'}})
         reject_secrets({'nested': {'monkey': 'ok', 'keyboard': 'ok', 'turnkey': 'ok'}})
+
+    def test_field_names_split_into_words(self):
+        self.assertEqual(field_tokens('openAIApiKey'), ['open', 'ai', 'api', 'key'])
+        self.assertEqual(field_tokens('HTTPServer2Port'), ['http', 'server2', 'port'])
+        self.assertEqual(field_tokens('ABCdEFg'), ['ab', 'cd', 'e', 'fg'])
+        self.assertEqual(field_tokens('x_y-Z'), ['x', 'y', 'z'])
+
+    def test_long_field_names_are_quick(self):
+        started = time.monotonic()
+        self.assertEqual(field_tokens('A' * 200_000), ['a' * 200_000])
+        self.assertFalse(field_name_is_secret('A' * 200_000))
+        self.assertLess(time.monotonic() - started, 1)
 
 
 if __name__ == '__main__':

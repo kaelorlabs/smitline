@@ -460,7 +460,9 @@ class MeetingLineTests(unittest.IsolatedAsyncioTestCase):
             async def no_sleep(_seconds):
                 await asyncio.sleep(0)
             line = MeetingLine(daemon, sleep=no_sleep, monotonic=lambda: next(ticks),
-                               transcript=lambda meeting_id: spoken if meeting_id == 'mtg-1' else [])
+                               transcript=lambda meeting_id: spoken if meeting_id == 'mtg-1' else [],
+                               steps=lambda meeting_id: [{'at': '2026-12-17T20:53:20.000Z', 'ms': 900,
+                                                          'status': 'completed'}] if meeting_id == 'mtg-1' else [])
             h = ServiceHarness(temp, lines={'meeting': line})
             record = await h.service.create(brief(channel='meeting', to=ZOOM))
             done = await h.service.wait(record['id'], timeout=5, owner='local')
@@ -469,6 +471,8 @@ class MeetingLineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(done['result']['transcript'], spoken)
             lines = [e['data']['text'] for e in h.service.events(record['id']) if e['type'] == 'call.transcript']
             self.assertEqual(lines, ['Two PRs works for me.', 'Noted.'])
+            self.assertEqual(done['usage']['backendSteps'], [
+                {'at': '2026-12-17T20:53:20.000Z', 'ms': 900, 'status': 'completed'}])
             await h.service.shutdown()
 
     async def test_a_meeting_summary_is_told_who_was_there_and_why_it_left(self):
@@ -980,10 +984,11 @@ class MeetingCapacityTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertIsNotNone(supervisor._active_id)
-            checked = await harness.service.check(brief(channel='meeting', to=ZOOM))
+            another = brief(channel='meeting', to='https://us05web.zoom.us/j/987654321')
+            checked = await harness.service.check(another)
             self.assertEqual((checked['ok'], checked['problems']), (False, ['meeting agent is already running']))
             with self.assertRaises(CallError) as caught:
-                await harness.service.create(brief(channel='meeting', to=ZOOM))
+                await harness.service.create(another)
             self.assertEqual((caught.exception.status, caught.exception.code), (409, 'capacity_exceeded'))
             self.assertEqual(len(harness.store.list(limit=None)), 1)
             await harness.service.shutdown()

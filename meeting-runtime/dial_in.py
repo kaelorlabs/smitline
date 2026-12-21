@@ -43,6 +43,7 @@ from meeting_lifecycle import (
     LEAVING_INSTRUCTIONS, LeaveJudge, asks_to_leave, leave_end_reason, only_closing,
     says_goodbye,
 )
+from meeting_urls import zoom_link_passcode
 from phone_line import GOODBYE_POLL, OVERRUN_SECONDS, RING_SECONDS, PhoneSession
 from phone_line import owner_settings as phone_owner_settings
 
@@ -132,6 +133,12 @@ def way_in(meeting_line, settings, owner, brief, credentials, hooks=None):
     return 'phone', why
 
 
+# Zoom puts a meeting's passcode in its invite link (pwd=). A link typed from the meeting ID, or
+# copied from some calendars, has none, and the form then asks for what nobody told Smitline.
+ZOOM_WITHOUT_PASSCODE = ('This Zoom link has no passcode in it (no pwd=). Most Zoom meetings have one, '
+                         'and Smitline cannot join without it: use the full invite link, or add the '
+                         'passcode to the link as pwd=PASSCODE. If the meeting has no passcode, it is '
+                         'fine as it is.')
 # Google Meet turns most guest browsers away right after Join; its invitations have a phone number.
 MEET_WITHOUT_DIAL_IN = ('Google Meet often turns guest bots away: pass the invitation\'s Join by '
                         'phone number and PIN as dialIn (the invitation text works), so Smitline '
@@ -139,8 +146,10 @@ MEET_WITHOUT_DIAL_IN = ('Google Meet often turns guest bots away: pass the invit
 
 
 def warnings(line, brief, credentials):
-    """For a brief check: what may keep a meeting out without stopping the call. A Google Meet
-    link with no dial-in, where this installation could dial in."""
+    """For a brief check: what may keep a meeting out without stopping the call. A Zoom link with no
+    passcode; a Google Meet link with no dial-in, where this installation could dial in."""
+    if brief.channel == 'meeting' and brief.platform == 'zoom' and not getattr(brief, 'dial_in', None):
+        return [] if zoom_link_passcode(brief.to) else [ZOOM_WITHOUT_PASSCODE]
     if (brief.channel != 'meeting' or brief.platform != 'meet' or getattr(brief, 'dial_in', None)
             or phone_problem(getattr(line, 'phone', None), credentials) is not None):
         return []
@@ -172,17 +181,18 @@ def fall_back(meeting_line, ctx, handoff):
     """True when a meeting the browser could not get into dials in instead: the platform turned
     the browser away before it was in, the brief has the dial-in, the phone line can dial, and
     the number passes the phone rules now. Otherwise such a meeting's handoff gets what its result
-    says instead (call_result.refused_join): why it did not get in, and what the agent can do."""
+    says instead (call_result.refused_join): why it did not get in, and what the agent can do. A
+    host who keeps Smitline out is not asked again by phone (call_result.NO_PHONE_INSTEAD)."""
     if ((handoff or {}).get('endReason') not in REFUSED_ENDINGS
             or ctx.call_id in meeting_line._canceled or ctx.call_id in meeting_line._over_time):
         return False
-    from call_result import refused_join
+    from call_result import NO_PHONE_INSTEAD, refused_join
     kind = handoff.get('joinRefused')
     ctx.event('call.join_refused', platform=ctx.brief.platform, **({'kind': kind} if kind else {}))
     has_dial_in = bool(getattr(ctx.brief, 'dial_in', None))
     problem = phone_problem(getattr(meeting_line, 'phone', None), ctx.credentials)
     skipped = None
-    if has_dial_in and problem is None:
+    if has_dial_in and problem is None and kind not in NO_PHONE_INSTEAD:
         skipped = phone_rules(hooks_of(ctx), ctx.owner, ctx.brief)
         if skipped is None:
             forget = getattr(meeting_line.daemon, 'forget_captions', None)

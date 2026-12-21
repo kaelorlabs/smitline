@@ -125,8 +125,8 @@ class GuideTests(unittest.TestCase):
         for fact in ('it is an AI', 'emergency, crisis or premium-rate numbers', 'do-not-call', 'responsible'):
             self.assertIn(fact, rules)
         trouble = how_to.guide('troubleshooting', {})['text']
-        for code in ('outside_calling_hours', 'too_many_calls_to_number', 'do_not_call', 'high_cost_number',
-                     'dialIn', 'not_reached', 'voicemail'):
+        for code in ('outside_calling_hours', 'too_many_calls_to_number', 'call_in_progress',
+                     'do_not_call', 'high_cost_number', 'dialIn', 'not_reached', 'voicemail'):
             self.assertIn(code, trouble)
 
     def test_a_hooks_answer_replaces_the_text_the_links_or_both(self):

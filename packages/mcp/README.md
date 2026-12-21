@@ -1,6 +1,6 @@
 # Smitline MCP server
 
-The call tools for any MCP-capable agent (`smitline-mcp` 0.3.20): phone calls and Zoom, Teams, and Google Meet meetings. Every tool calls the loopback daemon through the TypeScript SDK. It is served three ways:
+The call tools for any MCP-capable agent (`smitline-mcp` 0.3.21): phone calls and Zoom, Teams, and Google Meet meetings. Every tool calls the loopback daemon through the TypeScript SDK. It is served three ways:
 
 - **Streamable HTTP** at `http://127.0.0.1:8095/mcp`, from the local console, with a bearer token. This is how local agents connect to the `smitline` container.
 - **stdio**, with `smitline mcp` (`src/server.mjs`). Claude Desktop, which only starts stdio servers, runs `docker exec -i smitline smitline mcp`.
@@ -14,7 +14,7 @@ Do not publish this package and do not install it globally.
 
 | Tool | Behavior |
 | --- | --- |
-| `start_call` | Place a phone call or join a meeting from a brief; returns the queued call at once |
+| `start_call` | Place a phone call or join a meeting from a brief; returns the queued call at once. Sent again, it returns the call already under way |
 | `check_call_brief` | Validate a brief without placing the call; missing fields come with a question to ask |
 | `wait_for_call` / `get_call` / `list_calls` | Follow a call to its structured result |
 | `send_call_instruction` / `end_call` / `transfer_call_to_me` | Steer, end, or take over a call in progress |

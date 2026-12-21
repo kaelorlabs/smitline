@@ -2,11 +2,14 @@
 from pathlib import Path
 import asyncio
 import json
+import logging
 import os
 import secrets
+import time
 
 from meeting_finalizer import MeetingFinalizer, archive_dir, load_finalization
 from meeting_lifecycle import AGENT_ENDINGS
+import ops_log
 from runtime_state import (
     POOL_ACTIVE_DIR, active_meeting_path, control_root, ensure_private_dir, meeting_state_path,
     pool_claim_path, read_json, state_from_session, viewer_token_path, write_private_file,
@@ -37,6 +40,7 @@ DEFAULT_POOL_PORTS = (18100, 18399)
 MEETING_POOL_REQUIRED = ('Meetings for other owners need the meeting pool: set SMITLINE_MAX_MEETINGS '
                          'to 2 or more.')
 SERVICE = 'meeting-agent'
+log = logging.getLogger('smitline.meetings')
 CODE_ROOT = Path(__file__).resolve().parent.parent
 # The folders the container mounts: Docker would create a missing bind-mount source as root, and
 # refuses to mount a missing subpath of the data volume.
@@ -50,6 +54,8 @@ STAGE_TO_STATE = {
     'waiting_for_admission': 'waiting_for_admission',
     'live': 'live',
 }
+# A microphone shut this long in a meeting Smitline is in is worth a line in the log.
+SILENT_SECONDS = 15.0
 TERMINAL_STAGES = frozenset({
     'meeting_ended', 'finished', 'authentication_required', 'needs_attention',
     'api_error', 'closed_without_final_usage',
@@ -71,7 +77,8 @@ def out_of_the_meeting(health):
     archive = health.get('archive')
     if isinstance(archive, dict) and archive.get('closed') is True:
         return True
-    return health.get('admissionState') != 'admitted'
+    # A join that failed is left too, though it was never admitted: it may be in all the same.
+    return health.get('admissionState') != 'admitted' and health.get('leaveState') != 'leaving'
 
 
 def owner_env_file(values):
@@ -805,6 +812,7 @@ class ProductionMeetingSupervisor:
 
     async def _watch(self, session):
         ended = {}  # once the meeting reported its end while its bot was still in the meeting
+        silent = {}  # since when nobody in the meeting can hear Smitline (_note_silence)
         try:
             while True:
                 await asyncio.sleep(self.poll_interval)
@@ -820,12 +828,14 @@ class ProductionMeetingSupervisor:
                             # It exited before saying it left: the end it reported stands.
                             await self._finish(session, ended['health'])
                         else:
+                            self._note_problem(session, {'stage': 'container_exited'})
                             await self._complete_handoff(session, 'container_exited', partial=True)
                         return
                     if not self.remote:
                         health = await self.health.fetch()
                 if not health:
                     continue
+                self._note_silence(session, health, silent)
                 if await self._apply_health(session, health, ended):
                     return
         except asyncio.CancelledError:
@@ -834,8 +844,8 @@ class ProductionMeetingSupervisor:
             # Nobody expected it, so the meeting can no longer be watched. Left alone it stayed
             # live, kept its seat (and its machine) and counted billed time until maxMinutes:
             # end it now, with what it has.
-            print(f'meeting {session.id}: watching it failed ({type(error).__name__}); ending it',
-                  flush=True)
+            ops_log.event(log, logging.ERROR, 'watching a meeting failed; ending it', exc_info=True,
+                          meetingId=session.id)
             try:
                 await self._complete_handoff(session, 'watch_failed', partial=True)
             except Exception as failure:
@@ -889,10 +899,46 @@ class ProductionMeetingSupervisor:
     async def _finish(self, session, health):
         """The handoff of a meeting that reported its end in `health`."""
         stage = health.get('stage')
+        if stage not in COMPLETE_REASONS:
+            self._note_problem(session, health)
         reason = stage
         if stage in COMPLETE_REASONS and health.get('endReason') in AGENT_ENDINGS:
             reason = health['endReason']  # the agent left: why, not just that it ended
         await self._complete_handoff(session, reason, partial=stage not in COMPLETE_REASONS)
+
+    def _note_silence(self, session, health, silent):
+        """Once per meeting, in the log: Smitline is in, but its microphone has not opened, so nobody
+        hears it. The meeting goes on (it listens, and tries the microphone again), so nothing else
+        would say so: a whole Zoom meeting went by like that in a test (2026-12-19)."""
+        if health.get('stage') != 'live' or not health.get('microphoneUnavailable'):
+            silent.pop('since', None)
+            return
+        now = time.monotonic()
+        if silent.get('logged') or now - silent.setdefault('since', now) < SILENT_SECONDS:
+            return
+        silent['logged'] = True
+        ops_log.event(log, logging.WARNING, 'nobody in the meeting can hear Smitline',
+                      meetingId=getattr(session, 'id', None), owner=getattr(session, 'owner', None),
+                      platform=health.get('platform'), error=health.get('error'))
+
+    def _note_problem(self, session, health):
+        """A meeting that stopped before it finished: log what its last /health said (the stage,
+        the error, the page the browser was stuck on) and keep it for its call (the meeting line
+        reads it through the daemon)."""
+        problem = {key: health.get(key) for key in ('stage', 'error', 'joinPage', 'joinRefused',
+                                                    'platform', 'admissionState')
+                   if health.get(key)}
+        problem['error'] = ops_log.scrub(problem.get('error')) or None
+        problem = {key: value for key, value in problem.items() if value}
+        ops_log.event(log, logging.WARNING, 'meeting stopped before it finished',
+                      meetingId=getattr(session, 'id', None), owner=getattr(session, 'owner', None),
+                      **problem)
+        note = getattr(self.daemon, 'note_problem', None)
+        if note is not None:
+            try:
+                note(session.id, ops_log.clean(problem))
+            except Exception:
+                pass
 
     def _container_url(self, meeting_id, path):
         url = getattr(self.health, 'url', None)

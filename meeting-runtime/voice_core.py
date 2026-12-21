@@ -6,9 +6,11 @@ GPT-Live WebSocket reference.
 """
 import asyncio
 import base64
+from datetime import datetime, timezone
 import json
 import logging
 import os
+import time
 from uuid import uuid4
 
 from startup_input import clip_tokens
@@ -289,3 +291,72 @@ def backend_usage_from(event):
             'cached': int(details.get('cached_tokens') or 0),
             'output': int(usage.get('output_tokens') or 0),
             'webSearches': searches}
+
+
+BACKEND_DONE = frozenset({
+    'response.completed', 'response.failed', 'response.incomplete', 'response.cancelled',
+})
+
+
+class BackendSteps:
+    """The backend model's work during a call, one entry for each response: when it started, how long
+    it took, how it ended, its tokens and the tools it called. Never what was said or written.
+
+    It goes into the call's usage (backendSteps) for whoever follows the agent's work afterwards. The
+    call's totals, which its cost is worked out from, are in backendTokens.
+    """
+    LIMIT = 100
+
+    def __init__(self, clock=time.time):
+        self.steps = []
+        self._clock = clock
+        self._open = {}  # delegation id -> (when its response started, the tools it called)
+
+    def note(self, event):
+        inner = event.get('event')
+        if event.get('type') != 'response.event' or not isinstance(inner, dict):
+            return
+        kind, delegation, now = inner.get('type'), event.get('delegation_id'), self._clock()
+        if kind == 'response.created':
+            self._open[delegation] = (now, [])
+            return
+        call = function_call_from(event)
+        if call is None and kind not in BACKEND_DONE:
+            return
+        started, tools = self._open.setdefault(delegation, (now, []))
+        if call is not None:
+            tools.append(str(call['name'])[:64])
+            return
+        del self._open[delegation]
+        if len(self.steps) >= self.LIMIT:
+            return
+        step = {'at': datetime.fromtimestamp(started, timezone.utc).isoformat(
+                    timespec='milliseconds').replace('+00:00', 'Z'),
+                'ms': max(0, round((now - started) * 1000)),
+                'status': kind.partition('.')[2]}
+        step.update({key: value for key, value in (backend_usage_from(event) or {}).items() if value})
+        if tools:
+            step['tools'] = tools
+        self.steps.append(step)
+
+
+def backend_steps(value):
+    """The entries of a backendSteps list that have the shape above, and nothing else of them: a
+    meeting's list comes from its archive, which a container wrote."""
+    found = []
+    for item in value if isinstance(value, list) else ():
+        if not isinstance(item, dict) or not isinstance(item.get('at'), str):
+            continue
+        step = {'at': item['at'][:40], 'status': str(item.get('status') or '')[:20]}
+        for key in ('ms', 'input', 'cached', 'output', 'webSearches'):
+            number = item.get(key)
+            if isinstance(number, int) and not isinstance(number, bool) and number >= 0:
+                step[key] = number
+        tools = [name[:64] for name in item.get('tools') or () if isinstance(name, str)] \
+            if isinstance(item.get('tools'), list) else []
+        if tools:
+            step['tools'] = tools[:20]
+        found.append(step)
+        if len(found) == BackendSteps.LIMIT:
+            break
+    return found

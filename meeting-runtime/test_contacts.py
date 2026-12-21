@@ -111,8 +111,8 @@ class CarriedContextTests(unittest.IsolatedAsyncioTestCase):
         await self.h.service.shutdown()
         self.temp.cleanup()
 
-    async def start(self, **overrides):
-        record = await self.h.service.create(brief(to='+14155550199', **overrides))
+    async def start(self, to='+14155550199', **overrides):
+        record = await self.h.service.create(brief(to=to, **overrides))
         return record, self.h.line.contexts
 
     async def test_a_task_carries_its_earlier_calls_newest_first(self):
@@ -136,14 +136,17 @@ class CarriedContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.brief.session_context['earlierCalls'], [note_line(item) for item in carried])
 
     async def test_nothing_is_carried_unless_asked_or_switched_on(self):
-        finished(self.h, to='+14155550199', day=1, note='Booked the cleaning.')
-        record, _ = await self.start()
+        never_asked, switched_on, said_no = '+14155550199', '+14155550198', '+14155550197'
+        for number in (never_asked, switched_on, said_no):
+            finished(self.h, to=number, day=1, note='Booked the cleaning.')
+        record, _ = await self.start(never_asked)
         self.assertNotIn('carried', record)
-        self.h.hooks.contact_book('local').update('+14155550199', {'autoContext': True})
-        record, _ = await self.start()
+        for number in (switched_on, said_no):
+            self.h.hooks.contact_book('local').update(number, {'autoContext': True})
+        record, _ = await self.start(switched_on)
         self.assertEqual([item['text'] for item in record['carried']], ['Booked the cleaning.'])
         # The brief can still say no for one call.
-        record, _ = await self.start(carryFrom={'contact': False})
+        record, _ = await self.start(said_no, carryFrom={'contact': False})
         self.assertNotIn('carried', record)
 
     async def test_named_calls_must_exist_and_limits_hold(self):
@@ -154,7 +157,7 @@ class CarriedContextTests(unittest.IsolatedAsyncioTestCase):
         record, _ = await self.start(carryFrom={'contact': True})
         self.assertEqual(len(record['carried']), MAX_CARRIED)
         self.assertEqual(record['carried'][0]['callId'], ids[-1])
-        record, _ = await self.start(carryFrom={'calls': [ids[0]]})
+        record, _ = await self.start('+14155550198', carryFrom={'calls': [ids[0]]})
         self.assertEqual([item['callId'] for item in record['carried']], [ids[0]])
         check = await self.h.service.check(brief(to='+14155550199', carryFrom={'contact': True}))
         self.assertEqual(check['carried'], MAX_CARRIED)

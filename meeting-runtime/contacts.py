@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from call_brief import normalize_phone
-from schema_validation import reject_secrets
+from schema_validation import name_list, reject_secrets
 
 
 MAX_CONTACTS = 1000
@@ -75,7 +75,7 @@ class ContactBook:
             raise ValueError('a contact update sets name, notes, autoContext, or several of them')
         unknown = set(changes) - set(FIELDS)
         if unknown:
-            raise ValueError('unknown contact fields: ' + ', '.join(sorted(unknown)))
+            raise ValueError('unknown contact fields: ' + name_list(unknown))
         reject_secrets(changes, 'contact')
         values = {}
         for key in ('name', 'notes'):

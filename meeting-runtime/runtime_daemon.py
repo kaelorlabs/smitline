@@ -161,6 +161,8 @@ class RuntimeDaemon:
         self._write_locks = {}
         self._captions = {}
         self._requests = {}
+        # meeting id -> what it stopped on (meeting_supervisor), until its call reads it.
+        self._problems = {}
         # Meetings starting on machines of their own (supervisor.starts_in_background).
         self._start_tasks = set()
         # settings_for(owner): the owner's settings (create_app wires the call hooks'), for the
@@ -480,6 +482,22 @@ class RuntimeDaemon:
         with self._lock_guard:
             self._captions.pop(meeting_id, None)
             self._requests.pop(meeting_id, None)
+            self._problems.pop(meeting_id, None)
+
+    # Why a meeting stopped before it finished, as its last /health said (stage, error, the page it
+    # was stuck on): the meeting line reads it to tell the call why. In memory only.
+    def note_problem(self, meeting_id, problem):
+        if not isinstance(problem, dict):
+            return
+        with self._lock_guard:
+            self._problems[meeting_id] = dict(problem)
+            while len(self._problems) > MAX_LIVE_MEETINGS:
+                self._problems.pop(next(iter(self._problems)))
+
+    def meeting_problem(self, meeting_id):
+        with self._lock_guard:
+            problem = self._problems.get(meeting_id)
+            return dict(problem) if problem else None
 
     def note_requests(self, meeting_id, messages):
         """Request messages from a meeting's /health (meeting_control.py), numbered by seq."""

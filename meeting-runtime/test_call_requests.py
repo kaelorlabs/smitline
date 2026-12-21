@@ -1428,7 +1428,7 @@ class MeetingSessionTests(unittest.TestCase):
         daemon = RuntimeDaemon.__new__(RuntimeDaemon)
         import threading
         daemon._lock_guard = threading.RLock()
-        daemon._captions, daemon._requests = {}, {}
+        daemon._captions, daemon._requests, daemon._problems = {}, {}, {}
         daemon.note_requests('mtg-1', [{'seq': 0, 'type': 'ask', 'id': 'r1'},
                                        {'seq': 1, 'type': 'add', 'id': 'r1'}, 'junk', {'seq': True}])
         daemon.note_requests('mtg-1', [{'seq': 1, 'type': 'add', 'id': 'r1'},

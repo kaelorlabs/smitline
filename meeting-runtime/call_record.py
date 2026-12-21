@@ -79,7 +79,9 @@ class CallRecord:
         self.append('transcript.txt', prefix + text)
         self.last_speaker = key
 
-    def close(self, *, usage=None, end_reason=None, stage=None):
+    def close(self, *, usage=None, end_reason=None, stage=None, error=None):
+        """Write usage.json: when the meeting ended, why, where it was (stage) and, when it stopped
+        on a problem, what went wrong (error, scrubbed of numbers, addresses and links)."""
         payload = {
             'endedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         }
@@ -87,6 +89,9 @@ class CallRecord:
             payload['endReason'] = str(end_reason)[:256]
         if stage:
             payload['stage'] = str(stage)[:64]
+        if error:
+            from ops_log import scrub
+            payload['error'] = scrub(error)
         if isinstance(usage, dict):
             reject_secrets(usage, 'usage')
             payload['usage'] = usage

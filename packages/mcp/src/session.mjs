@@ -148,7 +148,7 @@ export const CALL_TOOL_DEFINITIONS = [
     title: "Start a phone call or join a meeting",
     _meta: CALL_CARD_TOOL_META,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    description: "Place a phone call, join a video meeting, or start a new meeting room for the user. Smitline talks with people in real time using GPT-Live and returns a structured result when the call ends. Write a complete brief: the goal, what to find out (questions), what may be agreed to, and what must not be shared. Pass the facts the call needs as context (summary, facts, and long details) so the assistant can answer questions like someone who knows the story, and set canDo whenever you could help the people on the call, at least by answering questions about the user's work. The user's profile (who they are, the people they know) is added automatically; keep it current with update_profile. If anything required is unknown, ask the user instead of guessing. To check a brief without placing the call, use check_call_brief. For a first call to someone new, offer a rehearsal on the user's own phone. A phone call gets through automated menus and waits on hold by itself, up to maxHoldMinutes (default 60). Returns at once. Then follow the call in the same turn: call wait_for_call again and again until its status is completed, failed, or canceled, because once your turn ends nothing from the call reaches you. next, the result's first field, says what to do now. If your app asks the user before each tool call, suggest once, as you start the first call, that they set wait_for_call, get_call and list_calls, and the two tools you use during a call (send_call_instruction, reply_to_call_request), to \"Always allow\" so you can follow and help a call without a click each time; never suggest it for start_call.",
+    description: "Place a phone call, join a video meeting, or start a new meeting room for the user. Smitline talks with people in real time using GPT-Live and returns a structured result when the call ends. Write a complete brief: the goal, what to find out (questions), what may be agreed to, and what must not be shared. Pass the facts the call needs as context (summary, facts, and long details) so the assistant can answer questions like someone who knows the story, and set canDo whenever you could help the people on the call, at least by answering questions about the user's work. The user's profile (who they are, the people they know) is added automatically; keep it current with update_profile. If anything required is unknown, ask the user instead of guessing. To check a brief without placing the call, use check_call_brief. For a first call to someone new, offer a rehearsal on the user's own phone. A phone call gets through automated menus and waits on hold by itself, up to maxHoldMinutes (default 60). Returns at once. If its answer is lost, send the same brief again: a call still under way comes back (alreadyStarted) instead of a second one. Then follow the call in the same turn: call wait_for_call again and again until its status is completed, failed, or canceled, because once your turn ends nothing from the call reaches you. next, the result's first field, says what to do now. If your app asks the user before each tool call, suggest once, as you start the first call, that they set wait_for_call, get_call and list_calls, and the two tools you use during a call (send_call_instruction, reply_to_call_request), to \"Always allow\" so you can follow and help a call without a click each time; never suggest it for start_call.",
     inputSchema: BRIEF_SCHEMA,
   },
   {
@@ -425,12 +425,14 @@ export function nextStep(record) {
   return `The call is ${record.status.replace('_', ' ')}: now call ${again}, and keep going ${UNTIL_THE_END}.`;
 }
 
-/** payload with `next` as its first field, when there is a next step. */
+/** payload with `next` as its first field, when there is a next step. A start_call sent again
+ *  answers with the call it had already started (alreadyStarted): its notice, which says so, is the
+ *  first thing the agent reads, and the step after it is the one for any call just started. */
 function withNextStep(payload) {
-  const next = nextStep(payload);
-  if (!next) return payload;
-  const { next: _replaced, ...rest } = payload;
-  return { next, ...rest };
+  const step = nextStep(payload);
+  if (!step) return payload;
+  const { next: _replaced, notice, ...rest } = payload;
+  return { next: notice ? `${notice} ${step}` : step, ...rest };
 }
 
 /** Run a call tool; returns null for names that are not call tools. */
@@ -595,6 +597,8 @@ export function createMcpSession(options = {}) {
       const mapped = mapToolError(error);
       return toolResult({
         code: mapped.code,
+        // The daemon's own code (do_not_call, call_in_progress), which the group above leaves out.
+        ...(error.code && error.code !== mapped.code ? { reason: String(error.code) } : {}),
         message: redact(error.message),
         archivePath: error.archivePath,
         ...(error.details ? { details: error.details } : {}),

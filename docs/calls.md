@@ -65,6 +65,21 @@ Required: `channel` and `objective`, plus `to` and `onBehalfOf` unless setup pro
 
 `POST /v1/calls/check` validates a brief without starting anything. An incomplete brief returns `422 brief_incomplete` with the missing fields and a question the agent can ask the user for each one. Agents should ask the user rather than guess. For a phone call in relay mode it also tests that the provider can reach this computer, starting the quick tunnel if none is running (a few seconds), so a network that blocks the tunnel is reported in `problems` before anyone dials, and the call that follows reuses the tunnel. `warnings` lists what may keep the call from working without stopping it (`ok` stays `true`): a Google Meet link without `dialIn`, where this installation could dial in, since Google turns most guest browsers away.
 
+## One call at a time to a number or a meeting
+
+Starting a call phones a real person, and the request can arrive twice: apps send a tool call again when its answer is lost or slow, and models sometimes repeat one by themselves. So an owner has one unfinished outbound call to a phone number, and one Smitline in a meeting, at a time. Agents pass nothing for this.
+
+- **The same request again** is answered with the call it had already started: `200` instead of `201`, the same shape, and two more fields, `alreadyStarted: true` and `notice`, a sentence that says so (the MCP server puts it at the start of `next`). Nobody is dialed again, and nothing is checked, counted, charged or recorded again. The agent follows that call as if its first answer had arrived. The same means every field of the brief, once its defaults are filled in, apart from spacing; `maxMinutes` is compared only when the request sets it.
+- **A different brief** for that number or meeting is refused with `409 call_in_progress`, and `callId` and `callStatus` say which call is in the way. Follow that call, add what is new with `send_call_instruction` (`POST /v1/calls/{id}/instructions`), or start the new one once it has ended.
+- **Two requests at the same moment**, or one that arrives while the first is being set up: the later one waits for the first, then gets one of the two answers above. When the first got no call (it was refused, or failed to start), the next one is tried. After 30 seconds of waiting it is refused instead (`503 call_start_failed`): its app has likely given up, and a call nobody expects any more should not be placed.
+- **Once the call has ended**, whatever the outcome, the same brief places a new call at once: calling again after no answer is normal. While only its result is being written (`summarizing`), another brief may already go ahead. Nothing is kept apart from the call itself, and a restarted daemon closes the calls left open, so no number stays blocked.
+
+Meetings are compared by the meeting, not by the link: a Zoom meeting's number, a Teams meeting's thread, a Google Meet code or a Daily room, whatever passcode or tracking the link carries, and the dial-in's meeting ID when the brief has one. Teams has two kinds of link (`/l/meetup-join/…` and `/meet/…`), and nothing in them says when both are for one meeting. With `to: "new"` there is no meeting to compare yet, so the same request within five minutes is taken for the same room; two different rooms at once are fine.
+
+Incoming calls, transfers and other owners' calls never count: they neither stand in the way nor are told of. `POST /v1/calls/check` says what starting the call would do: a warning that names the call already under way for the same brief, a problem for a different one.
+
+The rule is in the daemon because every start arrives there, from the MCP server, the SDKs, the CLI, the console and every gateway of a hosted service, and because only the daemon knows when a call has ended. It holds while one daemon has all of an owner's calls; a deployment that ran several would have to share that between them.
+
 ## Context
 
 A phone call gets three levels of context, so the voice can talk like someone who knows the story without being steered by it:
@@ -199,14 +214,32 @@ Webhook bodies are signed: `X-Smitline-Signature: sha256=<hex HMAC of the raw bo
 - `POST /v1/calls/check` applies the same checks as starting a call, including the destination allow-list.
 - When the daemon stops, each call still in progress is asked to end (a phone call hangs up) and gets `SMITLINE_SHUTDOWN_GRACE` seconds (default 5; `0` cuts calls off at once) to finish and report what it used; a call still running after that is closed as `failed` with the transcript so far. At startup, any call a previous daemon left unfinished is closed the same way, so a waiting agent always gets an answer.
 - A phone call's `usage.phoneSeconds` is its connected time: the provider's, from its status callback, or when none arrives (incoming calls never get one), measured from when the call's audio connected to when it ended. A meeting's `usage.voiceSeconds` runs from when Smitline was let in to when the meeting ended.
+- `usage.backendSteps` lists what the reasoning model did during a call, one entry for each of its responses (the first 100): `at`, `ms` (how long it took), `status`, its tokens (`input`, `cached`, `output`) and the `tools` it called. Nothing that was said is in it.
 - A meeting call that cannot get a meeting container is refused when it is placed, by `POST /v1/calls` and `/v1/calls/check`, rather than accepted and failed a moment later: `409 capacity_exceeded` (the one container is busy, or the pool is full), `409 owner_capacity_exceeded`, `409 meeting_pool_required` or `503 no_free_ports` (see [several meetings at once](#several-meetings-at-once)). The supervisor checks again when the meeting starts, so two calls placed at the same moment for the last place still get one answer each.
 - Long transcripts keep their first 60 and last 340 lines, so the opening (with the disclosure) survives.
+
+## Logs
+
+The daemon logs to standard output. `SMITLINE_LOG_FORMAT=json` writes one JSON object a line, with `severity`, `message`, `time`, `logger` and the line's fields, as Cloud Logging and other log stores read them; the default is plain text (`time LEVEL logger: message key=value ...`). `SMITLINE_LOG_LEVEL` sets the level (default `INFO`). What it logs:
+
+| Line | Level | Fields |
+| --- | --- | --- |
+| `call finished` / `call failed` | INFO / WARNING | `callId`, `owner`, `channel`, `direction`, `status`, `endReason`, `outcome`, `seconds`, `answered`, `error` |
+| `call refused` | INFO | `code`, `httpStatus`, `channel`, `reason`, `missing` (a brief's missing fields), `callId` (`call_in_progress`: the call in the way) |
+| `call already started` | INFO | `callId`, `owner`, `channel`, `status`, `seconds` (since it was placed): a start answered with [the call it had already started](#one-call-at-a-time-to-a-number-or-a-meeting) |
+| `call stopped by an unexpected error` | ERROR | `callId`, `owner`, and the traceback |
+| `voice error` | WARNING | `callId`, `code`, `reason` |
+| `no call status from the phone provider` | WARNING | `callId`, `providerStatus`, `askFailed`, `connected` |
+| `meeting stopped before it finished` | WARNING | `meetingId`, `owner`, `stage`, `error`, `joinPage`, `joinRefused`, `platform`, `admissionState` |
+| `watching a meeting failed; ending it` | ERROR | `meetingId`, and the traceback |
+
+Every text is scrubbed before it is logged, libraries' lines included: phone numbers become `<number>`, email addresses `<email>`, keys and tokens `[redacted]`, and a link keeps only its scheme and host. `joinPage` names a page by its host and the fixed words of its path, never a meeting's id, code or title. Briefs, transcripts and context are never logged. Hooks (below) can read these lines from Python's `logging`: Smitline Cloud's hooks send the warnings and errors on to its own log store.
 
 ## Other endpoints
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/calls` | Start a call from a brief. |
+| `POST /v1/calls` | Start a call from a brief: `201` with the new call, or `200` with the one the same brief [already has under way](#one-call-at-a-time-to-a-number-or-a-meeting). |
 | `GET /v1/calls` | List recent calls, newest first. `channel`, `contact` (an E.164 number), and `task` narrow the list. |
 | `POST /v1/calls/{id}/note` | Save a note on a finished call for [later calls](#earlier-calls). |
 | `GET /v1/contacts`, `GET`, `PATCH`, `DELETE /v1/contacts/{number}` | [Contacts](#contacts): list, read, edit, or forget what was saved. |
@@ -264,6 +297,8 @@ The call service calls a small hooks object so a managed deployment can add acco
 Set `SMITLINE_CALL_HOOKS=module:factory` to load different hooks. The factory receives the default hooks' keyword arguments (`environ`, `env_file`, `store`, `notifier`, `clock`); subclassing `DefaultCallHooks` and overriding only what changes keeps everything else. Only `owner_for`, `credentials`, `precheck`, `record_usage` and `notify` are required; the call service falls back to the environment without `settings`, and treats a `contact_book` attribute (one book) as the local owner's.
 
 A hook refuses with `CallRefused(code, message, status=403, **details)`. The API answers `status` with `{"error": {"code", "message", ...details}}`, so a hosted service can answer `402 insufficient_credit` with `balance` and `topUpUrl`, or `429 too_many_active_calls`. `POST /v1/calls/check` lists the message among its `problems`.
+
+While `precheck` and `call_started` run for a call, another start for [the same number or meeting](#one-call-at-a-time-to-a-number-or-a-meeting) waits for them, so give a hook that asks another service a time limit.
 
 ### Owners
 

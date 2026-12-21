@@ -161,6 +161,8 @@ def _troubleshooting(settings):
         'call later, or now if the user confirms the person expects the call (afterHours).',
         'Repeat limits (too_many_calls_to_number, too_many_calls): the refusal says when Smitline '
         'can call again.',
+        'Already on a call there (call_in_progress): Smitline is calling that number, or is in that '
+        'meeting, for another request. Follow that call, add to it, or start this one once it ends.',
         'Do not call (do_not_call): the person asked not to be called again. If they asked on a '
         'call, only the operator can take the number off the list, once they have agreed to calls; '
         'a number the user added themselves, the user can remove.',

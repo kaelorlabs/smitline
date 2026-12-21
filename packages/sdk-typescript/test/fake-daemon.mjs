@@ -92,6 +92,13 @@ export async function startFakeDaemon(options = {}) {
         json(response, 422, { error: { code: 'brief_incomplete', message: `brief is missing ${missing[0].field}`, missing } });
         return;
       }
+      // The daemon's rule, for the same brief only (docs/calls.md#one-call-at-a-time-to-a-number-or-a-meeting).
+      const underWay = [...state.calls.values()].find((item) =>
+        !['completed', 'failed', 'canceled'].includes(item.status) && JSON.stringify(item.brief) === JSON.stringify(body));
+      if (underWay) {
+        json(response, 200, { ...underWay, alreadyStarted: true, notice: 'This call was already started by the same request.' });
+        return;
+      }
       state.created += 1;
       const id = `call-${String(state.created).padStart(16, '0')}`;
       const call = {

@@ -16,6 +16,7 @@ from call_result import (
 )
 from call_store import CallNotFound, CallStore, new_call_id
 from voice_core import (
+    BackendSteps, backend_steps,
     PCMU8, LiveSession, LiveSessionError, append_event, backend_usage_from, function_call_from,
     session_config,
 )
@@ -764,6 +765,46 @@ class VoiceCoreTests(unittest.IsolatedAsyncioTestCase):
                 async for _event in live.events():
                     pass
         self.assertEqual(caught.exception.code, 'model_not_found')
+
+    def test_backend_steps_say_when_how_long_and_which_tools_but_never_the_words(self):
+        now = [1766000000.0]
+        steps = BackendSteps(clock=lambda: now[0])
+
+        def note(kind, seconds=0.0, delegation='d1', **inner):
+            now[0] += seconds
+            steps.note({'type': 'response.event', 'delegation_id': delegation, 'event': dict(inner, type=kind)})
+        note('response.created')
+        note('response.output_text.delta', 0.4, delta='The table is at seven.')
+        note('response.output_item.done', 0.6, item={
+            'type': 'function_call', 'call_id': 'c1', 'name': 'ask_agent', 'arguments': '{"text": "Robin, 7 pm?"}'})
+        note('response.created', delegation='d2')    # another question, answered while the first is open
+        note('response.completed', 0.5, delegation='d2', response={'usage': {
+            'input_tokens': 900, 'output_tokens': 12, 'input_tokens_details': {'cached_tokens': 800}}})
+        note('response.completed', 0.25, response={'usage': {'input_tokens': 300, 'output_tokens': 20},
+                                                   'output': [{'type': 'web_search_call'}]})
+        note('response.failed', delegation='d3')     # its start was never seen
+        steps.note({'type': 'session.started'})
+        self.assertEqual(steps.steps, [
+            {'at': '2025-12-17T19:33:21.000Z', 'ms': 500, 'status': 'completed', 'input': 900, 'cached': 800,
+             'output': 12},
+            {'at': '2025-12-17T19:33:20.000Z', 'ms': 1750, 'status': 'completed', 'input': 300, 'output': 20,
+             'webSearches': 1, 'tools': ['ask_agent']},
+            {'at': '2025-12-17T19:33:21.750Z', 'ms': 0, 'status': 'failed'}])
+        self.assertNotIn('Robin', json.dumps(steps.steps))
+        for _ in range(BackendSteps.LIMIT + 5):
+            note('response.created')
+            note('response.completed')
+        self.assertEqual(len(steps.steps), BackendSteps.LIMIT)
+
+    def test_backend_steps_from_an_archive_keep_their_shape_and_nothing_else(self):
+        good = {'at': '2026-12-17T20:53:20.000Z', 'ms': 1750, 'status': 'completed', 'input': 300,
+                'output': 20, 'tools': ['leave_meeting']}
+        self.assertEqual(backend_steps([good, dict(good, said='Robin, 7 pm', ms='fast', input=True,
+                                                   cached=-1, tools=['x' * 200, 7]), 'words', {'ms': 1}]),
+                         [good, {'at': good['at'], 'status': 'completed', 'output': 20, 'tools': ['x' * 64]}])
+        self.assertEqual(len(backend_steps([good] * 500)), BackendSteps.LIMIT)
+        for nothing in (None, {}, 'x', [None]):
+            self.assertEqual(backend_steps(nothing), [])
 
     async def test_function_calls_and_usage(self):
         event = {'type': 'response.event', 'delegation_id': 'd1', 'event': {
