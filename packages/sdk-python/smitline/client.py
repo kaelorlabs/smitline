@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -293,19 +294,23 @@ class Smitline:
     def __init__(self, *, transport=None, **options):
         self._transport = transport or create_loopback_transport(**options)
 
+    async def _offload(self, call, *args, **kwargs):
+        """Run one blocking transport call off the event loop, as wait_for_call does."""
+        return await asyncio.to_thread(call, *args, **kwargs)
+
     async def check_call(self, brief):
         """Validate a call brief and report missing configuration without dialing."""
-        return self._transport.check_call(brief)
+        return await self._offload(self._transport.check_call, brief)
 
     async def start_call(self, brief):
         """Place a phone call (channel 'phone', ``to`` an E.164 number) or join a meeting
         (channel 'meeting', ``to`` the Zoom, Teams, Google Meet or Daily invite URL, or ``"new"`` for a
         meeting Smitline starts itself, whose link comes back as the call's ``to``); returns the
         queued call."""
-        return self._transport.start_call(brief)
+        return await self._offload(self._transport.start_call, brief)
 
     async def get_call(self, call_id):
-        return self._transport.get_call(call_id)
+        return await self._offload(self._transport.get_call, call_id)
 
     async def wait_for_call(self, call_id, timeout_seconds=60, *, since=None, only=None,
                             others=None):
@@ -316,9 +321,8 @@ class Smitline:
         wakes for requests alone.
         others=True also watches your other calls in progress: a new request on any of them
         wakes the wait, and live['otherRequests'] lists the ones you have not answered yet."""
-        import asyncio
-        return await asyncio.to_thread(self._transport.wait_for_call, call_id, timeout_seconds,
-                                       since, only, others)
+        return await self._offload(self._transport.wait_for_call, call_id, timeout_seconds,
+                                   since, only, others)
 
     async def reply_to_request(self, call_id, request_id, *, type, text, announce=None, ok=None,
                                details=None):
@@ -327,67 +331,69 @@ class Smitline:
         reply = {'type': type, 'text': text}
         reply.update({key: value for key, value in (('announce', announce), ('ok', ok),
                                                     ('details', details)) if value is not None})
-        return self._transport.reply_to_request(call_id, request_id, reply)
+        return await self._offload(self._transport.reply_to_request, call_id, request_id, reply)
 
     async def list_calls(self, limit=20, *, channel=None, contact=None, task=None):
         """Newest first; only phone calls or meetings, one number's calls, or one task's."""
-        return self._transport.list_calls(limit, channel=channel, contact=contact, task=task)['calls']
+        listing = await self._offload(self._transport.list_calls, limit, channel=channel, contact=contact, task=task)
+        return listing['calls']
 
     async def save_call_note(self, call_id, text):
         """Save a note on a finished call for later calls to start with (brief carryFrom)."""
-        return self._transport.save_call_note(call_id, text)
+        return await self._offload(self._transport.save_call_note, call_id, text)
 
     async def list_contacts(self):
         """Every number called or calling, with its saved name, notes, and automatic context."""
-        return self._transport.list_contacts()['contacts']
+        contacts = await self._offload(self._transport.list_contacts)
+        return contacts['contacts']
 
     async def get_contact(self, number):
         """One contact, its calls, and the notes a new call to it would start with."""
-        return self._transport.get_contact(number)
+        return await self._offload(self._transport.get_contact, number)
 
     async def update_contact(self, number, changes):
         """Set name, notes, or autoContext; '' or False clears."""
-        return self._transport.update_contact(number, changes)
+        return await self._offload(self._transport.update_contact, number, changes)
 
     async def forget_contact(self, number):
         """Forget what was saved for a number; its call records stay."""
-        return self._transport.forget_contact(number)
+        return await self._offload(self._transport.forget_contact, number)
 
     async def instruct_call(self, call_id, text, silent=False):
-        return self._transport.instruct_call(call_id, text, silent)
+        return await self._offload(self._transport.instruct_call, call_id, text, silent)
 
     async def get_profile(self):
-        return self._transport.get_profile()
+        return await self._offload(self._transport.get_profile)
 
     async def update_profile(self, update):
         """Merge into the profile: fields replace, people upsert by name, removePeople drops names,
         and {'voices': {'phone': ..., 'meeting': ...}} sets the default voices ('' for the default)."""
-        return self._transport.update_profile(update)
+        return await self._offload(self._transport.update_profile, update)
 
     async def get_do_not_call(self):
         """Numbers Smitline refuses to call because the person asked not to be called again."""
-        return self._transport.get_do_not_call()
+        return await self._offload(self._transport.get_do_not_call)
 
     async def update_do_not_call(self, update):
         """Add numbers ({'add': [...]}) or remove them ({'remove': [...]})."""
-        return self._transport.update_do_not_call(update)
+        return await self._offload(self._transport.update_do_not_call, update)
 
     async def end_call(self, call_id):
-        return self._transport.end_call(call_id)
+        return await self._offload(self._transport.end_call, call_id)
 
     async def transfer_call(self, call_id):
-        return self._transport.transfer_call(call_id)
+        return await self._offload(self._transport.transfer_call, call_id)
 
     async def list_voices(self):
         """{'voices': [...], 'languages': {voice: its language}, 'defaults': {'phone': ...,
         'meeting': ...}, 'default': the phone one}."""
-        return self._transport.list_voices()
+        return await self._offload(self._transport.list_voices)
 
     async def how_to(self, topic=None, client=None):
         """What an agent can tell the user about Smitline: {'topic', 'text', 'links'}. topic is
         overview (the default), using, following, pricing, account, troubleshooting or rules; a hosted
         gateway names the app asking as client, such as 'chatgpt' or 'claude'."""
-        return self._transport.how_to(topic, client)
+        return await self._offload(self._transport.how_to, topic, client)
 
 
 # Names from before the product was called Smitline.
