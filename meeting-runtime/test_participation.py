@@ -5,6 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from adapters_base import UnmuteNotAllowed
 from participation import Participation
 
 
@@ -293,6 +294,68 @@ class ParticipationTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def test_a_microphone_that_did_not_open_is_tried_again_until_it_does(self):
+        # A slow machine, or a control that was not there yet: Smitline stayed silent for the whole
+        # meeting (2026-12-19).
+        adapter, microphone, state, now = Adapter(), Mic(), {}, [100.0]
+        adapter.block, adapter.tries = True, 0
+        unmute = adapter.unmute
+        async def counted():
+            adapter.tries += 1
+            await unmute()
+        adapter.unmute, record = counted, Events()
+        participation = Participation(adapter, microphone, state, quiet_seconds=.03,
+                                      clock=lambda: now[0], record=record)
+        await participation._open_platform_microphone()
+        self.assertEqual((adapter.tries, state['microphoneState'], state['microphoneUnavailable']),
+                         (1, 'blocked', True))
+        self.assertFalse(await participation.platform_microphone_changed('muted'))
+        self.assertEqual(adapter.tries, 1)               # not at every look
+        now[0] += 5
+        self.assertFalse(await participation.platform_microphone_changed('muted'))
+        self.assertEqual(adapter.tries, 2)
+        adapter.block = False
+        now[0] += 5
+        self.assertTrue(await participation.platform_microphone_changed('muted'))
+        self.assertEqual((adapter.tries, state['microphoneState']), (3, 'open'))
+        self.assertNotIn('error', state)
+        self.assertNotIn('microphoneUnavailable', state)
+        self.assertEqual(record.events, ['microphone_unavailable', 'microphone_opened'])
+        # From here on a mute is the host's, and stays.
+        adapter.state = 'muted'
+        self.assertTrue(await participation.platform_microphone_changed('muted'))
+        now[0] += 60
+        self.assertFalse(await participation.platform_microphone_changed('muted'))
+        self.assertEqual((adapter.tries, adapter.state), (3, 'muted'))
+
+    async def test_a_host_who_lets_nobody_unmute_is_not_asked_again(self):
+        adapter, state, now, tries = Adapter(), {}, [100.0], []
+        async def refused():
+            tries.append(now[0])
+            raise UnmuteNotAllowed('The host does not let participants unmute themselves')
+        adapter.unmute = refused
+        participation = Participation(adapter, Mic(), state, quiet_seconds=.03, clock=lambda: now[0], record=Events())
+        await participation._open_platform_microphone()
+        for _ in range(3):
+            now[0] += 5
+            self.assertFalse(await participation.platform_microphone_changed('muted'))
+        self.assertEqual((tries, state['microphoneUnavailable']), ([100.0], True))
+
+    async def test_a_microphone_that_never_opens_is_left_after_a_minute(self):
+        adapter, state, now = Adapter(), {}, [100.0]
+        adapter.block, tries = True, [0]
+        async def unmute():
+            tries[0] += 1
+            raise RuntimeError('the host does not let people unmute')
+        adapter.unmute = unmute
+        participation = Participation(adapter, Mic(), state, clock=lambda: now[0])
+        await participation._open_platform_microphone()
+        for _ in range(600):
+            now[0] += 1
+            await participation.platform_microphone_changed('muted')
+        self.assertEqual(tries[0], 12)
+        self.assertEqual(state['microphoneState'], 'blocked')
+
     async def test_blocked_microphone_never_plays(self):
         adapter, microphone, state = Adapter(), Mic(), {}
         adapter.block = True
@@ -435,7 +498,7 @@ class HostUnmuteRequestTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await participation.platform_microphone_changed('muted'))
             self.assertEqual(state['microphoneState'], 'open')
             self.assertNotIn('error', state)
-            self.assertEqual(record.events, ['host_unmute_accepted'])
+            self.assertEqual(record.events, ['microphone_unavailable', 'host_unmute_accepted'])
             participation.offer(voice)
             await asyncio.sleep(.15)
             self.assertEqual(microphone.data, [voice])
@@ -626,6 +689,10 @@ class BridgeBackendTests(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: state['backend_status'] == 'idle')
                 self.assertEqual(state['backend_tokens'],
                                  {'input': 120, 'cached': 20, 'output': 30, 'webSearches': 1})
+                step = bridge.backend_steps.steps[-1]
+                self.assertEqual({key: value for key, value in step.items() if key not in ('at', 'ms')},
+                                 {'status': 'completed', 'input': 120, 'cached': 20, 'output': 30,
+                                  'webSearches': 1})
                 self.assertEqual(
                     [(speaker, text) for speaker, text, _muted, _extra in record.transcripts],
                     [('meeting', 'What was the Q3 number?'), ('agent', 'It was 800,000.')])

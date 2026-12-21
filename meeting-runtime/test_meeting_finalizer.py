@@ -203,6 +203,21 @@ class MeetingTranscriptTests(unittest.TestCase):
             # No archive: no transcript, rather than an error.
             self.assertEqual(meeting_transcript(temp, 'mtg-0000000000000000'), [])
 
+    def test_backend_steps_come_from_the_archive_s_usage_whatever_is_in_it(self):
+        from meeting_finalizer import meeting_backend_steps
+        meeting = 'mtg-3551117e1f72b1f5'
+        step = {'at': '2026-12-17T20:53:20.000Z', 'ms': 900, 'status': 'completed', 'tools': ['leave_meeting']}
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(meeting_backend_steps(temp, meeting), [])    # no archive
+            folder = archive_dir(temp, meeting)
+            folder.mkdir(parents=True)
+            for body, found in (({'endedAt': 'x', 'usage': {'backendSteps': [dict(step, words='Hi')]}}, [step]),
+                                ({'endedAt': 'x', 'usage': {'usageSeconds': 3}}, []), ({'usage': 'none'}, []), ([], [])):
+                (folder / 'usage.json').write_text(json.dumps(body))
+                self.assertEqual(meeting_backend_steps(temp, meeting), found)
+            (folder / 'usage.json').write_text('{"usage": ')
+            self.assertEqual(meeting_backend_steps(temp, meeting), [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { ColleagueError } from '../../sdk-typescript/src/index.mjs';
+import { ColleagueError, RuntimeError } from '../../sdk-typescript/src/index.mjs';
 import { CALLS_INSTRUCTIONS, createMcpSession, TOOL_DEFINITIONS } from '../src/session.mjs';
 import { startStdioServer } from '../src/server.mjs';
 
@@ -465,6 +465,52 @@ test('start_call and wait_for_call results start with what to do next', async ()
   const failed = await call(session, 'tools/call', { name: 'wait_for_call', arguments: { callId } });
   assert.equal(failed.result.isError, true);
   assert.equal(failed.result.structuredContent.next, undefined);
+});
+
+test('a start_call sent again says so first, then what to do, as for a call just started', async () => {
+  const callId = 'call-0123456789abcdef';
+  const notice = 'This call was already started by the same request, so the number was not dialed again: this is that call.';
+  const brief = { channel: 'phone', to: '+14155550142', objective: 'Book a table' };
+  const record = { id: callId, status: 'queued', brief };
+  const answers = [record, { ...record, status: 'in_progress', alreadyStarted: true, notice }];
+  const session = createMcpSession({ colleague: { async startCall() { return answers.shift(); } }, log() {} });
+  const start = async () => (await call(session, 'tools/call', { name: 'start_call', arguments: brief })).result;
+
+  const first = await start();
+  const again = await start();
+  assert.equal(again.isError, false);
+  assert.deepEqual(JSON.parse(again.content[0].text), again.structuredContent);
+  assert.equal(Object.keys(again.structuredContent)[0], 'next');
+  assert.equal(again.structuredContent.next, `${notice} ${first.structuredContent.next}`);
+  assert.match(again.structuredContent.next, new RegExp(`wait_for_call with callId "${callId}" and since ""`));
+  // The same shape, plus the field that says it; the sentence is said once.
+  const { next: _step, alreadyStarted, ...rest } = again.structuredContent;
+  assert.equal(alreadyStarted, true);
+  assert.deepEqual(rest, { ...record, status: 'in_progress' });
+  assert.equal(first.structuredContent.alreadyStarted, undefined);
+});
+
+test('a refusal carries the daemon\'s own code, what to do and the call in the way', async () => {
+  const refusal = (code, details) => Object.assign(
+    new RuntimeError(`Refused: ${code}.`, { code, status: 409 }), details ? { details } : {});
+  const errors = [
+    refusal('call_in_progress', { callId: 'call-0123456789abcdef', callStatus: 'in_progress' }),
+    new RuntimeError('The daemon request failed'),
+    Object.assign(new Error('call not found'), { code: 'not_found' }),
+  ];
+  const session = createMcpSession({ colleague: { async startCall() { throw errors.shift(); } }, log() {} });
+  const refused = async () => {
+    const reply = await call(session, 'tools/call', { name: 'start_call', arguments: { channel: 'phone', to: '+14155550142', objective: 'x' } });
+    assert.equal(reply.result.isError, true);
+    return JSON.parse(reply.result.content[0].text);
+  };
+  assert.deepEqual(await refused(), {
+    code: 'runtime', reason: 'call_in_progress', message: 'Refused: call_in_progress.',
+    details: { callId: 'call-0123456789abcdef', callStatus: 'in_progress' },
+  });
+  // Nothing more to say when the code is the group's own, or already the daemon's.
+  assert.deepEqual(await refused(), { code: 'runtime', message: 'The daemon request failed' });
+  assert.deepEqual(await refused(), { code: 'not_found', message: 'call not found' });
 });
 
 test('the tools tell agents to follow a call in the same turn, with canDo, answering with replies', () => {

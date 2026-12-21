@@ -74,10 +74,11 @@ def build_call_service(project_root, data_root, daemon, lines=None, gateway_port
     port = gateway_port or int(startup_env.get('SMITLINE_GATEWAY_PORT') or GATEWAY_PORT)
     public = PublicUrl(environ, port)
     phone = PhoneLine(public_url=public.get, public_available=public.available, environ=environ)
-    from meeting_finalizer import meeting_transcript, meeting_transcript_pieces
+    from meeting_finalizer import meeting_backend_steps, meeting_transcript, meeting_transcript_pieces
     recordings = Path(runtime_root or (Path(project_root) / 'meeting-runtime'))
     meeting = MeetingLine(daemon, transcript=lambda meeting_id: meeting_transcript(recordings, meeting_id),
                           pieces=lambda meeting_id: meeting_transcript_pieces(recordings, meeting_id),
+                          steps=lambda meeting_id: meeting_backend_steps(recordings, meeting_id),
                           phone=phone)
     available = {'meeting': meeting, 'phone': phone}
     available.update(lines or {})
@@ -234,6 +235,11 @@ def build_app(args):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    # Log lines (ops_log.py) in the format and at the level .env or the environment asks for,
+    # set up before anything else so the hooks' and the meetings' lines come out the same way.
+    import ops_log
+    from call_hooks import read_env_file
+    ops_log.configure({**read_env_file(Path(args.root).resolve() / '.env'), **os.environ})
     app, host, port, token_path = build_app(args)
     print(f'daemon listening on {host}:{port}', flush=True)
     print(f'auth token file: {token_path}', flush=True)

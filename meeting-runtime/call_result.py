@@ -108,7 +108,39 @@ REFUSED_JOINS = {
     'sign_in_required': '{name} asked Smitline to sign in, so it could not join from the link.',
     'restricted': '{name} lets only invited people into this meeting, so Smitline could not join '
                   'from the link.',
+    'passcode_needed': 'This {name} meeting asks for a passcode, and the link did not have one.',
+    'passcode_wrong': '{name} did not accept the passcode in the link.',
+    'bots_not_allowed': '{name} did not let Smitline in: it keeps automated participants out of this '
+                        'meeting.',
+    'host_declined': 'The host did not let Smitline into the meeting.',
+    'human_check': '{name} asked for a check that only a person can do, so Smitline stopped there.',
+    'browser_not_allowed': 'This {name} meeting cannot be joined from a browser, which is how '
+                           'Smitline joins a link.',
+    'meeting_locked': 'The host has locked the meeting, so nobody else can join it.',
+    'meeting_full': 'The meeting is full.',
+    'meeting_over': 'The meeting had already ended.',
+    'link_invalid': '{name} says this meeting link is not valid.',
 }
+# What the agent can do next, where the answer is not to join by phone.
+REFUSED_JOIN_STEPS = {
+    'passcode_needed': "Ask the user for the meeting's full invite link (Copy invite link in {name}: "
+                       'it has pwd= in it), or for its passcode, which can be added to the link as '
+                       'pwd=PASSCODE. Then start again with that link.',
+    'passcode_wrong': "Ask the user for the meeting's current invite link or passcode, then start "
+                      'again with it.',
+    'bots_not_allowed': 'Tell the user, and do not keep trying the link. If they want Smitline there '
+                        'anyway, they can give it the dial-in from the invitation (dialIn, without the '
+                        'link), or meet in a room of its own (to: "new") and share that link.',
+    'host_declined': 'Tell the user, and start again only if they ask for it.',
+    'meeting_locked': 'Ask the user to have the host unlock it, then start again.',
+    'meeting_full': 'Tell the user. Start again once someone has left, if they still want it.',
+    'meeting_over': 'Tell the user, and ask whether it has a new link.',
+    'link_invalid': 'Ask the user to copy the link from the invitation again, then start again with it.',
+}
+# The host or the platform said no to Smitline itself, or nobody can enter now: joining by phone
+# without asking would go around the first and cannot help the second.
+NO_PHONE_INSTEAD = frozenset({'bots_not_allowed', 'host_declined', 'meeting_locked', 'meeting_full',
+                              'meeting_over'})
 REFUSED_JOIN = '{name} did not let Smitline join from the link.'
 # How the assistant's part in a meeting ended, as the summarizer is told: why it left
 # (call.agent_left), or the call's end reason.
@@ -268,6 +300,8 @@ def refused_join(platform, kind=None, *, dial_in=False, skipped=None, phone_prob
     dialing in; `phone_problem`, why this installation cannot dial in at all (CallRefused), or None."""
     name = PLATFORM_NAMES.get(platform, 'The meeting platform')
     refused = REFUSED_JOINS.get(kind, REFUSED_JOIN).format(name=name)
+    if kind in REFUSED_JOIN_STEPS:
+        return {'summary': refused, 'reason': refused, 'hint': REFUSED_JOIN_STEPS[kind].format(name=name)}
     if dial_in and skipped is not None:
         return {'summary': f'{refused} Smitline did not join by phone instead: {skipped.message}',
                 'reason': f'{refused} Smitline did not join by phone instead, because its dial-in '
@@ -282,6 +316,8 @@ def refused_join(platform, kind=None, *, dial_in=False, skipped=None, phone_prob
         hint = (f'Ask the user for {details} from the invitation, if it has them, then start again '
                 'with them as dialIn and without the link (the invitation text works), so Smitline '
                 'joins by phone.')
+        if kind == 'human_check':
+            hint = 'Starting again in a few minutes can be enough. If it is not: ' + hint
         if phone_problem is not None:
             hint += ' ' + phone_problem.message
     return {'summary': refused, 'reason': refused, 'hint': hint}

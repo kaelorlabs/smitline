@@ -98,6 +98,16 @@ class LeaveMeetingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('within 0.2 seconds', state['leaveError'])
 
 
+class GoingPageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_page_that_is_just_going_has_no_controls_to_wake(self):
+        # The meeting ends while Smitline leaves it: the page moves on under the question for its size,
+        # and a leave that had worked was reported as failed.
+        class Page:
+            async def evaluate(self, _script):
+                raise RuntimeError('Page.evaluate: Execution context was destroyed')
+        await adapters_base.wake_controls(Page())
+
+
 def leave_call(reason):
     return {'type': 'response.event', 'delegation_id': 'dlg-1', 'event': {
         'type': 'response.output_item.done', 'item': {
@@ -357,6 +367,7 @@ class SupervisorWaitsForTheBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out_of_the_meeting({'admissionState': 'admitted', 'archive': {'closed': True}}))
         self.assertTrue(out_of_the_meeting({'admissionState': 'waiting_for_admission'}))
         self.assertTrue(out_of_the_meeting({'stage': 'authentication_required'}))
+        self.assertFalse(out_of_the_meeting({'admissionState': 'waiting_for_admission', 'leaveState': 'leaving'}))
         self.assertFalse(out_of_the_meeting({'admissionState': 'admitted'}))
         self.assertFalse(out_of_the_meeting({'admissionState': 'admitted', 'leaveState': 'leaving',
                                              'archive': {'closed': False}}))

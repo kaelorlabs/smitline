@@ -295,7 +295,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         # A model Smitline has no price for is not used: the call keeps the default.
         self.h.env['SMITLINE_VOICE_MODEL'] = 'gpt-realtime-2.1'
         with self.assertLogs('colleague.voice', 'WARNING'):
-            record, session = await self.h.dial()
+            record, session = await self.h.dial(to='+14155550143')
             ws, live, task = await self.h.connect(record, session)
         self.assertEqual(live.config['model'], 'gpt-live-1.1')
         ws.push({'event': 'stop'})
@@ -372,6 +372,9 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done['usage']['phoneSeconds'], 40)
         self.assertEqual(done['usage']['backendTokens'], {'input': 300, 'output': 20})
         self.assertEqual(done['usage']['backendModel'], 'gpt-5.6-terra')
+        [step] = done['usage']['backendSteps']
+        self.assertEqual({key: step[key] for key in ('status', 'input', 'output')},
+                         {'status': 'completed', 'input': 300, 'output': 20})
         self.assertEqual(done['usage']['phoneProvider'], 'twilio')
         # The phone line is estimated (one started minute) until Twilio reports its price.
         self.assertEqual(done['cost']['phone'], 0.014)

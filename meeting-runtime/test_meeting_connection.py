@@ -2,7 +2,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from adapters_base import AuthenticationRequired, Capabilities, GuestRefused
+from adapters_base import AuthenticationRequired, Capabilities, GuestRefused, JoinRefused
 from meeting_connection import joined_meeting
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):
@@ -126,6 +126,44 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(trace[2][1]['JOINLY_BROWSER_PROFILE_DIR'],str(root/'google'))
                 self.assertEqual(state['authenticationState'],'signed_in')
             self.assertEqual([t[0] for t in trace][-2:],['leave','close'])
+
+    async def test_a_join_that_fails_once_smitline_asked_in_leaves_before_the_browser_closes(self):
+        # Zoom may have it in the meeting by then, and shows a frozen tile when the browser just closes.
+        class Browser:
+            def __init__(self, env): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): trace.append('close')
+            async def get_page(self): return 'page'
+        class Adapter:
+            platform_id = 'zoom'
+            capabilities = Capabilities()
+            signed_in_profile = None
+            def __init__(self, url, page, stop, stage): self.stage = stage
+            async def join(self, *args):
+                for stage in stages: self.stage(stage)
+                if error is asyncio.CancelledError:
+                    await asyncio.sleep(60)
+                raise error
+            async def leave(self): trace.append('leave')
+        for stages, error, expected in (
+                (('opening_meeting', 'joining'), RuntimeError('still connecting'), ['leave', 'close']),
+                (('opening_meeting', 'joining', 'waiting_for_admission'), asyncio.CancelledError, ['leave', 'close']),
+                (('opening_meeting',), RuntimeError('no form'), ['close']),                        # never asked in
+                (('opening_meeting', 'joining'), JoinRefused('locked', kind='meeting_locked'), ['close'])):  # out already
+            with self.subTest(stages=stages, error=error):
+                trace, seen, state = [], [], {}
+                async def meeting():
+                    async with joined_meeting('https://zoom.us/j/123', 'Smitline AI', '', {}, asyncio.Event(), seen.append,
+                                              state, browser_factory=Browser, adapter_factory=Adapter):
+                        pass
+                task = asyncio.create_task(meeting())
+                await asyncio.sleep(.05)
+                if error is asyncio.CancelledError:
+                    task.cancel()
+                with self.assertRaises(type(error) if isinstance(error, Exception) else error):
+                    await task
+                self.assertEqual((trace, seen), (expected, list(stages)))
+                self.assertEqual(state.get('leaveState'), 'left' if 'leave' in expected else None)
 
     async def test_a_failed_leave_unloads_the_meeting_page_before_the_browser_closes(self):
         # Killing the browser is no way to leave: Zoom showed the bot's frozen tile for minutes.

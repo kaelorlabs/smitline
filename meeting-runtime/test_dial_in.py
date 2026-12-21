@@ -852,6 +852,25 @@ class WayInTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.h.events(record, 'call.join_refused'),
                          [{'platform': 'teams', 'kind': 'restricted'}])
 
+    async def test_a_missing_passcode_is_asked_for_and_the_dial_in_still_helps(self):
+        self.h.daemon.handoff = {'summary': '', 'endReason': 'authentication_required',
+                                 'joinRefused': 'passcode_needed'}
+        record = await self.h.service.create(meeting_brief(to='https://zoom.us/j/85951289482'))
+        result = (await self.h.service.wait(record['id'], timeout=5, owner='local'))['result']
+        self.assertEqual(result['reason'], 'This Zoom meeting asks for a passcode, and the link did not have one.')
+        self.assertIn('pwd=PASSCODE', result['hint'])
+        self.assertEqual(self.h.twilio.created, [])
+
+    async def test_a_platform_that_keeps_bots_out_is_not_gone_around_by_phone(self):
+        self.h.daemon.handoff = {'summary': '', 'endReason': 'authentication_required',
+                                 'joinRefused': 'bots_not_allowed'}
+        record = await self.h.service.create(meeting_brief(to=ZOOM_LINK, dialIn={'invite': ZOOM_INVITE}))
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertEqual(self.h.twilio.created, [])
+        self.assertEqual((done['status'], done['result']['outcome']), ('completed', 'not_reached'))
+        self.assertIn('keeps automated participants out', done['result']['reason'])
+        self.assertIn('Tell the user', done['result']['hint'])
+
     async def test_a_link_turned_away_where_this_installation_cannot_dial_in(self):
         for key in ('TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN'):
             self.h.env.pop(key)
@@ -939,6 +958,9 @@ class WayInTests(unittest.IsolatedAsyncioTestCase):
         # A warning never stops the call.
         self.assertEqual((checked['ok'], checked['problems']), (True, []))
         self.assertEqual(checked['warnings'], [dial_in.MEET_WITHOUT_DIAL_IN])
+        # A Zoom link is missing its passcode more often than a meeting has none.
+        bare = await self.h.service.check(meeting_brief(to='https://zoom.us/j/85951289482'))
+        self.assertEqual((bare['ok'], bare['warnings']), (True, [dial_in.ZOOM_WITHOUT_PASSCODE]))
         self.assertIn('dialIn', checked['warnings'][0])
         for quiet in (meeting_brief(to=MEET_LINK, dialIn={'invite': MEET_INVITE}),
                       meeting_brief(to=ZOOM_LINK), meeting_brief(dialIn={'invite': MEET_INVITE})):
@@ -1009,7 +1031,7 @@ class MeetingMachineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_meeting_joined_by_phone_takes_no_machine_and_no_seat(self):
         from test_runtime_daemon import create_payload
-        record, _session = await self.h.join(to='+14388097799,,85951289482#')
+        record, _session = await self.h.join(to='+14388097799,,85951289480#')
         self.assertEqual(self.held(), ([], 0, []))
         self.assertIsNone(self.router.capacity_problem('local'))
         # Its seat is still free: a Zoom meeting takes it, on a machine of its own.
@@ -1019,7 +1041,7 @@ class MeetingMachineTests(unittest.IsolatedAsyncioTestCase):
         # With every seat taken, a meeting with its link and dial-in joins by phone, as one with
         # only its number does; neither makes a machine or waits for a seat.
         linked = await self.h.service.create(meeting_brief(to=ZOOM_LINK, dialIn={'invite': ZOOM_INVITE}))
-        number = await self.h.service.create(meeting_brief(to='+16469313860,,85951289482#'))
+        number = await self.h.service.create(meeting_brief(to='+16469313860,,85951289481#'))
         await until(lambda: self.h.phone.session(linked['id']) and self.h.phone.session(number['id']))
         self.assertEqual([event['reason'] for event in self.h.events(linked, 'call.dial_in')], ['no_seat'])
         self.assertEqual(self.held(), ([zoom.id], 0, [zoom.id]))

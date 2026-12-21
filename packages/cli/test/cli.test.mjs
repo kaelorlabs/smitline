@@ -132,6 +132,20 @@ test('call --meeting joins the meeting and waits for the result', async (t) => {
   assert.deepEqual(brief, { channel: 'meeting', to: ZOOM, onBehalfOf: 'Robin', objective: 'Take notes' });
 });
 
+test('the same call command again says its call was already started, and places no other', async (t) => {
+  const { root, daemon, common } = await withDaemon(t);
+  const command = ['call', ...common, '--to', '+14155550142', '--objective', 'Book a table'];
+  const first = await runColleague(command, { cwd: root });
+  assert.equal(first.code, 0, first.stderr);
+  assert.doesNotMatch(first.stderr, /already started/);
+  const again = await runColleague(command, { cwd: root });
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stderr, /already started by the same request/);
+  assert.match(again.stderr, /smitline calls wait --call-id call-0000000000000001/);
+  assert.equal(JSON.parse(again.stdout).id, JSON.parse(first.stdout).id);
+  assert.equal(daemon.state.created, 1);
+});
+
 test('--can-do lets people on the call ask the agent for things', async (t) => {
   const { root, daemon, common } = await withDaemon(t);
   const placed = await runColleague(['call', ...common, '--meeting', ZOOM, '--objective', 'Join the review',

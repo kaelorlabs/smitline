@@ -200,11 +200,38 @@ def meeting_payload(brief, settings=None):
     return payload
 
 
+# The stages a meeting that never got in can stop on without the platform saying why. A sign-in
+# the platform asked for (authentication_required) is explained by the handoff's joinRefused.
+NOT_JOINED_STAGES = frozenset({'needs_attention', 'api_error', 'container_exited'})
+
+
+def smitline_could_not_join(problem):
+    """True when a meeting that never went live stopped because Smitline could not get in: it never
+    reached the waiting room, or failed after being let in. A meeting that waited to be let in and
+    was not (the host never admitted it, nobody joined its room) is ordinary, like a call nobody
+    answered, and ends as before."""
+    return (bool(problem) and problem.get('stage') in NOT_JOINED_STAGES
+            and problem.get('admissionState') != 'waiting_for_admission')
+
+
+def not_joined_error(problem):
+    """The call's error for a meeting that never got in: the stage, and what went wrong."""
+    stage = problem.get('stage')
+    detail = problem.get('error')
+    if stage == 'container_exited':
+        why = 'its meeting machine stopped before it got in'
+    elif stage == 'api_error':
+        why = 'the voice service refused to start'
+    else:
+        why = detail or 'joining failed'
+    return f'Smitline could not join the meeting: {why}.'.replace('..', '.')
+
+
 class MeetingLine:
     channel = 'meeting'
 
     def __init__(self, daemon, *, poll_interval=2.0, handoff_timeout=120.0,
-                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, phone=None):
+                 sleep=asyncio.sleep, monotonic=None, transcript=None, pieces=None, steps=None, phone=None):
         self.daemon = daemon
         # The phone line, for meetings joined by their dial-in number (dial_in.py).
         self.phone = phone
@@ -212,6 +239,8 @@ class MeetingLine:
         self._transcript = transcript or (lambda _meeting_id: [])
         # pieces(meeting_id): its transcript pieces, piece i being the live caption with seq i.
         self._pieces = pieces
+        # steps(meeting_id): what the backend model did in it (usage.backendSteps), from its archive.
+        self._steps = steps or (lambda _meeting_id: [])
         self.poll_interval = poll_interval
         self.handoff_timeout = handoff_timeout
         self._sleep = sleep
@@ -359,10 +388,14 @@ class MeetingLine:
                 entries = []
             for entry in entries:
                 ctx.add_transcript(entry['speaker'], entry['text'])
+        problem = self._problem(meeting_id)
         forget = getattr(self.daemon, 'forget_captions', None)
         if forget is not None:
             forget(meeting_id)
         seconds = int(ended - started) if started is not None else 0
+        if problem:
+            ctx.event('call.meeting_problem', **{key: value for key, value in problem.items()
+                                                 if key in ('stage', 'error', 'platform')})
         left = (handoff or {}).get('endReason')
         if left in AGENT_ENDINGS:
             ctx.event('call.agent_left', reason=left)
@@ -376,12 +409,33 @@ class MeetingLine:
             # nothing was said, so the call fails rather than reporting an empty meeting.
             reason, handoff = 'error', None
             error = 'The meeting could not be started. Try again in a few minutes.'
+        elif started is None and smitline_could_not_join(problem):
+            # It never got in, on a problem the platform did not explain (a sign-in or a closed
+            # meeting has its own words, in the handoff's joinRefused): the call fails and says
+            # what went wrong, rather than reporting an empty meeting.
+            reason, handoff = 'error', None
+            error = not_joined_error(problem)
         else:
             reason = 'meeting_ended'
         self._meetings.pop(ctx.call_id, None)
         self._canceled.discard(ctx.call_id)
         self._over_time.discard(ctx.call_id)
-        await ctx.finish(reason, usage={'voiceSeconds': seconds}, handoff=handoff, error=error)
+        usage = {'voiceSeconds': seconds}
+        try:
+            steps = self._steps(meeting_id)
+        except Exception:
+            steps = []
+        if steps:
+            usage['backendSteps'] = steps
+        await ctx.finish(reason, usage=usage, handoff=handoff, error=error)
+
+    def _problem(self, meeting_id):
+        """What the meeting stopped on (meeting_supervisor), or None."""
+        getter = getattr(self.daemon, 'meeting_problem', None)
+        try:
+            return getter(meeting_id) if getter is not None else None
+        except Exception:
+            return None
 
     async def _await_handoff(self, meeting_id, owner):
         deadline = self._now() + self.handoff_timeout

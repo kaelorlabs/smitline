@@ -5,9 +5,16 @@ import contextlib
 from dataclasses import dataclass, asdict
 
 # How a platform kept the browser out, as a meeting reports it (/health's joinRefused, the archive's
-# join_refused event, the handoff's joinRefused): it asked for a sign-in, it lets only invited people
-# or its own organization in, or it turned the guest away without asking for either.
-JOIN_REFUSALS = ('sign_in_required', 'restricted', 'guest_refused')
+# join_refused event, the handoff's joinRefused; call_result.REFUSED_JOINS has the words): it asked
+# for a sign-in, it lets only invited people or its own organization in, or it turned the guest away
+# without asking for either; the link has no passcode, or one the platform does not take; the host
+# keeps automated participants out, or declined this one; the platform wants a check only a person
+# can do, or has no way in from a browser; the meeting is locked, full or over, or the link is no
+# meeting's.
+JOIN_REFUSALS = ('sign_in_required', 'restricted', 'guest_refused', 'passcode_needed',
+                 'passcode_wrong', 'bots_not_allowed', 'host_declined', 'human_check',
+                 'browser_not_allowed', 'meeting_locked', 'meeting_full', 'meeting_over',
+                 'link_invalid')
 
 # Seconds a meeting platform gets to let the agent out (its Leave button, then a confirmation)
 # before the rest of the meeting's teardown goes on without it.
@@ -57,24 +64,29 @@ async def _leave(adapter, state, record, page, timeout):
     return True
 
 
-class AuthenticationRequired(RuntimeError):
+class JoinRefused(RuntimeError):
     """The platform kept the browser out before it was in; `kind` says how (JOIN_REFUSALS)."""
-    kind = 'sign_in_required'
+    kind = 'guest_refused'
     def __init__(self, *args, kind=None):
         super().__init__(*args)
         if kind in JOIN_REFUSALS:
             self.kind = kind
+
+class AuthenticationRequired(JoinRefused):
+    """A refusal that an account may get past: the join tries again with a connected one, if any."""
+    kind = 'sign_in_required'
 
 class GuestRefused(AuthenticationRequired):
     """The platform turned the guest browser away (not a sign-in page). A connected account may still
     get in, so the join retries with it like any other AuthenticationRequired."""
     kind = 'guest_refused'
 
+class UnmuteNotAllowed(RuntimeError):
+    """The host does not let participants unmute themselves. Smitline waits to be asked to."""
+
 def join_refusal(error):
     """How the platform refused a failed join (one of JOIN_REFUSALS), or None when it did not."""
-    if not isinstance(error, AuthenticationRequired):
-        return None
-    return error.kind if error.kind in JOIN_REFUSALS else JOIN_REFUSALS[0]
+    return error.kind if isinstance(error, JoinRefused) else None
 
 @dataclass(frozen=True)
 class Capabilities:
@@ -83,6 +95,19 @@ class Capabilities:
     camera: bool = False
     def public(self):
         return asdict(self)
+
+async def wake_controls(page):
+    """Bring back the meeting's controls, which Zoom and Google Meet hide while nothing moves, by
+    moving the pointer over the page. Its size is asked of the page: the browser's window is 720
+    high and the page in it 632, and pointing below the page moved nothing, so Zoom's Unmute stayed
+    out of reach and nobody heard Smitline (2026-12-19). Two points, so that the pointer moves even
+    when it already rests on the first. Never raises: a page that is just going (the meeting ended,
+    Smitline is out) has no controls to bring back."""
+    with contextlib.suppress(Exception):
+        width, height = await page.evaluate('() => [window.innerWidth, window.innerHeight]')
+        for share in (0.6, 0.65):
+            await page.mouse.move(width / 2, height * share)
+
 
 class MeetingPlatformAdapter(ABC):
     platform_id: str

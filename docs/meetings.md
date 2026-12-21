@@ -64,7 +64,25 @@ When it dials in:
 - **No link** (`to` is the number, or missing): always by phone.
 - **A link and its dial-in**: by link, and by phone when the platform turns the browser away (the join ends `authentication_required` before it got in, as Google Meet does to most guests), or when no meeting seat is free. `SMITLINE_MEETING_DIAL_IN_FIRST=zoom,teams,meet` (or `all`) joins those platforms by phone first: an installation that runs no meeting browser, for example. Each only while the number passes the phone rules ([below](#calling-hours-and-limits)); otherwise it stays with the link. A meeting nobody let in is not joined again by phone: that was the host's choice.
 
-For Google Meet, give `dialIn` up front whenever the invitation has a Join by phone number: `check_call_brief` warns about a Meet link without it. When a platform keeps the browser out, the call gets a `call.join_refused` event with the `platform` and, from the meeting, how it refused (`kind`: `sign_in_required`, `restricted` for a meeting only for invited people or its organization, or `guest_refused`). If it does not join by phone instead, the result is `not_reached` with a [`reason` and a `hint`](calls.md#result): with no `dialIn`, the hint asks for the invitation's phone details (Google Meet's Join by phone number and PIN, Teams' phone number and phone conference ID, Zoom's dial-in number, meeting ID and passcode) to start again with them as `dialIn` and no link; with a `dialIn` the phone rules or the installation would not let it use, it says why (`call.dial_in_skipped`).
+For Google Meet, give `dialIn` up front whenever the invitation has a Join by phone number: `check_call_brief` warns about a Meet link without it. When a platform keeps the browser out, the call gets a `call.join_refused` event with the `platform` and, from the meeting, how it refused (`kind`, [below](#when-a-platform-keeps-smitline-out)). If it does not join by phone instead, the result is `not_reached` with a [`reason` and a `hint`](calls.md#result): with no `dialIn`, the hint asks for the invitation's phone details (Google Meet's Join by phone number and PIN, Teams' phone number and phone conference ID, Zoom's dial-in number, meeting ID and passcode) to start again with them as `dialIn` and no link; with a `dialIn` the phone rules or the installation would not let it use, it says why (`call.dial_in_skipped`).
+
+#### When a platform keeps Smitline out
+
+Smitline joins a link as a guest in a browser, as anyone without the app does, and a platform can say no. It then stops at once, says why in the result's `reason`, and what to do in its `hint`:
+
+| `kind` | What happened | What helps |
+| --- | --- | --- |
+| `passcode_needed`, `passcode_wrong` | Zoom asked for a passcode the link did not have (no `pwd=`), or did not take it | The full invite link, or the passcode added to the link as `pwd=PASSCODE`. `check_call_brief` warns about a Zoom link without one |
+| `bots_not_allowed` | The platform keeps automated participants out | The host or the user decides: Smitline does not try the phone by itself |
+| `host_declined` | The host removed Smitline from the waiting room | Starting again only if the user asks for it |
+| `human_check` | The platform asked for a check that only a person can do. Smitline waits 25 seconds in case it clears by itself, and never tries to get past it | Starting again later, or the dial-in |
+| `sign_in_required`, `restricted`, `guest_refused` | Only signed-in or invited people, or the guest was turned away | The dial-in, or a connected account |
+| `browser_not_allowed` | The meeting cannot be joined from a browser | The dial-in |
+| `meeting_locked`, `meeting_full`, `meeting_over`, `link_invalid` | As they say | The hint says what to ask the user |
+
+Zoom may also judge a guest to be automated after several joins from one address in a short time. There is no way around that in Smitline, on purpose.
+
+Smitline counts itself in a Zoom meeting only once Zoom does: the toolbar Zoom shows for a moment before its waiting room is not the meeting.
 
 How the call runs:
 

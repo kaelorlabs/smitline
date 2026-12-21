@@ -57,6 +57,17 @@ def meeting_transcript(runtime_root, meeting_id):
     return [{'speaker': line['speaker'], 'text': ' '.join(line['text'].split())} for line in lines]
 
 
+def meeting_backend_steps(runtime_root, meeting_id):
+    """What the backend model did during a meeting (voice_core.BackendSteps), from its archive."""
+    from voice_core import backend_steps
+    try:
+        closed = json.loads((archive_dir(runtime_root, meeting_id) / 'usage.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    usage = closed.get('usage') if isinstance(closed, dict) else None
+    return backend_steps(usage.get('backendSteps')) if isinstance(usage, dict) else []
+
+
 def _write_json(path, payload):
     reject_secrets(payload, path.name)
     path.parent.mkdir(parents=True, exist_ok=True)

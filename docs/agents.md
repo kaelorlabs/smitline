@@ -20,7 +20,7 @@ The console serves MCP over Streamable HTTP at `http://127.0.0.1:8095/mcp`, with
 
 | Tool | Purpose |
 | --- | --- |
-| `start_call` | Start a phone call or meeting from a brief. Returns at once. |
+| `start_call` | Start a phone call or meeting from a brief. Returns at once. Safe to send again when its answer is lost: the call already under way comes back (`alreadyStarted`), and nobody is called twice ([one call at a time](calls.md#one-call-at-a-time-to-a-number-or-a-meeting)). |
 | `check_call_brief` | Validate a brief without calling. Missing fields come with the question to ask the user. |
 | `wait_for_call` | Follow a call live: wait up to `timeoutSeconds` (default 50) and return the call, at once for a request from the call or a status change, otherwise once new talk has gathered (see [following a call live](#following-a-call-live)). Call it again, in the same turn, until the call ends. `since` is the last answer's `live.cursor` (by default `""`, the start). `only: "requests"` wakes for requests alone. It also watches your other calls in progress (`others`, on unless `false`): their unanswered requests come back in `live.otherRequests`. |
 | `get_call`, `list_calls` | Read calls without waiting. `list_calls` can show only phone calls or meetings, one number's calls, or one task's. |

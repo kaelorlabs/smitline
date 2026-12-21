@@ -18,7 +18,7 @@ import os
 import re
 from pathlib import Path
 
-from schema_validation import reject_secrets
+from schema_validation import name_list, reject_secrets
 from startup_input import clip_tokens, estimate_tokens
 
 
@@ -81,7 +81,7 @@ def _person(value):
         raise ValueError('each person must be an object')
     unknown = set(value) - {'name', 'relationship', 'phone', 'notes'}
     if unknown:
-        raise ValueError('unknown person fields: ' + ', '.join(sorted(unknown)))
+        raise ValueError('unknown person fields: ' + name_list(unknown))
     person = {'name': _text(value.get('name'), 'people.name', PERSON_LIMITS['name'], required=True)}
     for key in ('relationship', 'notes'):
         text = _text(value.get(key), f'people.{key}', PERSON_LIMITS[key])
@@ -103,7 +103,7 @@ def validate_profile(data):
     reject_secrets(data, 'profile')
     unknown = set(data) - {'version', 'about', 'style', 'boundaries', 'people', 'updatedAt'}
     if unknown:
-        raise ValueError('unknown profile fields: ' + ', '.join(sorted(unknown)))
+        raise ValueError('unknown profile fields: ' + name_list(unknown))
     profile = {'version': PROFILE_VERSION}
     for key, limit in PROFILE_LIMITS.items():
         text = _text(data.get(key), key, limit)
@@ -134,7 +134,7 @@ def merge_profile(existing, update):
     reject_secrets(update, 'profile')
     unknown = set(update) - {'about', 'style', 'boundaries', 'people', 'removePeople'}
     if unknown:
-        raise ValueError('unknown profile fields: ' + ', '.join(sorted(unknown)))
+        raise ValueError('unknown profile fields: ' + name_list(unknown))
     merged = dict(existing or {})
     for key in ('about', 'style', 'boundaries'):
         if key in update:
@@ -208,7 +208,7 @@ def parse_session_context(value):
     reject_secrets(value, 'context')
     unknown = set(value) - set(SESSION_TEXT_LIMITS) - set(SESSION_LIST_LIMITS)
     if unknown:
-        raise ValueError('unknown context fields: ' + ', '.join(sorted(unknown)))
+        raise ValueError('unknown context fields: ' + name_list(unknown))
     context = {}
     for key, limit in SESSION_TEXT_LIMITS.items():
         raw = value.get(key)

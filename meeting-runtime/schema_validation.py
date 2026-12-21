@@ -26,8 +26,9 @@ def field_tokens(name):
     for piece in re.split(r'[^A-Za-z0-9]+', name):
         if not piece:
             continue
-        split_camel = re.sub(r'([a-z0-9])([A-Z])', r'\1\n\2', piece)
-        split_camel = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1\n\2', split_camel)
+        # Lookarounds test a few characters at each place, so long names stay linear.
+        split_camel = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '\n', piece)
+        split_camel = re.sub(r'(?<=[A-Z])(?=[A-Z][a-z])', '\n', split_camel)
         tokens.extend(part.lower() for part in split_camel.split('\n') if part)
     return tokens
 
@@ -63,10 +64,20 @@ def require_mapping(value, name):
     return value
 
 
+def name_list(names, most=10, length=60):
+    """Names a client sent, for an error that says which were wrong: the first few of them, each cut
+    when it is long, and how many more there are. An error is logged and sent back, and a request can
+    hold thousands of names, or one of 200,000 letters."""
+    names = sorted(str(name) for name in names)
+    shown = [name if len(name) <= length else name[:length - 1] + '…' for name in names[:most]]
+    more = len(names) - len(shown)
+    return ', '.join(shown) + (f' and {more} more' if more else '')
+
+
 def reject_unknown_fields(data, allowed, name):
     extra = set(data) - set(allowed)
     if extra:
-        raise ValueError(f'{name} has unknown fields: {", ".join(sorted(extra))}')
+        raise ValueError(f'{name} has unknown fields: {name_list(extra)}')
 
 
 def require_field(data, key, name):
