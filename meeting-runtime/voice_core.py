@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import os
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from startup_input import clip_tokens
@@ -104,6 +105,26 @@ def live_model(environ=None):
         return name
     logger.warning('Ignoring SMITLINE_VOICE_MODEL=%r: not one of %s', name[:40], ', '.join(LIVE_MODELS))
     return LIVE_MODEL
+
+
+def live_endpoint(environ=None):
+    """The voice endpoint SMITLINE_LIVE_URL names, as {'url', 'apiKey'}; None keeps OpenAI.
+
+    A custom endpoint needs its own key (SMITLINE_LIVE_API_KEY) and a wss:// address, so the
+    OpenAI key is never sent to another host. Without both, the setting is ignored."""
+    env = os.environ if environ is None else environ
+    url = str(env.get('SMITLINE_LIVE_URL') or '').strip()
+    if not url:
+        return None
+    key = str(env.get('SMITLINE_LIVE_API_KEY') or '').strip()
+    if urlsplit(url).scheme.lower() != 'wss' or not urlsplit(url).netloc:
+        logger.warning('Ignoring SMITLINE_LIVE_URL: it must be a wss:// address; using OpenAI')
+        return None
+    if not key:
+        logger.warning('Ignoring SMITLINE_LIVE_URL: SMITLINE_LIVE_API_KEY is not set, so the '
+                       'OpenAI key is not sent elsewhere; using OpenAI')
+        return None
+    return {'url': url, 'apiKey': key}
 
 
 def session_config(*, instructions, audio_format=PCM24, voice=None, delegation=None,

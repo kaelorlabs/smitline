@@ -613,6 +613,7 @@ MEETING_ENV_NOT_IN_THE_POOL = {
     'MEETING_URL', 'MEETING_PASSCODE',  # a meeting started by hand (.env.meeting); calls use the runtime state
     'SMITLINE_AUTH_MODE',               # signing the bot in, one container at a time
     'SMITLINE_ROOT',                    # preflight.py, which runs on the host
+    'SMITLINE_LIVE_URL', 'SMITLINE_LIVE_API_KEY',  # voice_core.live_endpoint: phone calls only; meetings keep OpenAI
 }
 # Set by the daemon in a launcher plugin's start package, for a meeting on a machine of its own
 # (meeting_supervisor.ProductionMeetingSupervisor._start_package), never from settings.
