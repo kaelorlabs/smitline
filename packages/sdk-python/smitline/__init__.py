@@ -1,4 +1,4 @@
-"""Smitline Python SDK 0.3.20."""
+"""Smitline Python SDK 0.3.21."""
 
 from .client import (
     SCHEMA_VERSION,
