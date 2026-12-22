@@ -162,6 +162,20 @@ class HandoverTests(TwoServers):
         status, answer = await green.ask('GET', f'/v1/calls/{call}')
         self.assertEqual((status, answer['error']['code']), (503, 'server_unavailable'))
 
+    async def test_a_server_that_ends_its_last_call_as_it_is_asked_is_no_error(self):
+        call = await self.blue.call()
+        green = await self.server('green')
+        address = green.servers.address
+
+        def gone(name):
+            # Between finding the server and reaching it, the call ends and the server stops.
+            found = address(name)
+            self.blue.servers.release(call)
+            return 'http://127.0.0.1:9', found[1]
+        green.servers.address = gone
+        status, record = await green.ask('GET', f'/v1/calls/{call}')
+        self.assertEqual((status, record['id']), (200, call))
+
     async def test_the_list_and_the_events_are_whole_on_both(self):
         call = await self.blue.call()
         green = await self.server('green')

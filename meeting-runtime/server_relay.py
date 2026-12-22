@@ -76,6 +76,9 @@ def create_relay(servers):
             answer = await session().request(request.method, url + request.raw_path, headers=headers,
                                              data=body or None, allow_redirects=False)
         except (aiohttp.ClientError, TimeoutError) as error:
+            if await holder(request) != name:
+                # It finished the call and stopped since: the record both share has the rest.
+                return await handler(request)
             ops_log.event(log, logging.WARNING, 'the call server running a call did not answer',
                           server=name, error=type(error).__name__)
             return unavailable()
