@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A new version can start while the old one finishes its calls.** Two daemons can now share one data folder on one computer, each with a name (`SMITLINE_SERVER_NAME`, such as `blue` and `green`). Each keeps its own calls and meetings: a daemon that starts no longer closes, or takes over, those the other one runs, and picks up only what a server that is gone left behind. Whatever is asked about a call at one of them (`get_call`, `wait_for_call`, instructions, a recording, listening in) is passed on to the one running it, so an app keeps one address. A `start_call` sent again to the new server still dials nobody twice, and limits count both. `POST /v1/daemon/retire` (this computer's token only) says when a server has no calls left and takes no more. Without a name nothing changes.
+- **`SMITLINE_PUBLIC_URL` can have a path**, such as `https://calls.example.com/s/blue`, so a proxy can serve two servers at one address. The proxy takes the path off.
+
 ## 0.3.21 — 2026-12-21
 
 - **An agent that repeats `start_call` no longer calls someone twice.** AI apps send a tool call again when its answer is slow or lost, and models sometimes repeat one by themselves; Smitline dialed each time. Now an owner has one unfinished call to a phone number, and one Smitline in a meeting, at a time. The same brief again, also while the first is still being set up, is answered with the call it had already started (`200`, with `alreadyStarted` and a `notice` that says so), and is not counted or charged again. A different brief for that number or meeting is refused with `409 call_in_progress` and the `callId` to follow. Once the call has ended, calling again works at once. Meetings are compared by the meeting, not by the link, and the same request for a new room (`to: "new"`) within five minutes is the same room. The daemon logs each repeat (`call already started`), and a refusal from the MCP server now carries the daemon's own code as `reason`. See [One call at a time](docs/calls.md#one-call-at-a-time-to-a-number-or-a-meeting).

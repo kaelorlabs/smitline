@@ -245,10 +245,13 @@ ROUTES = {
     ('GET', '/v1/meetings/{meetingId}/events'): 'meeting_events_hidden',
     ('GET', '/v1/meetings/{meetingId}/handoff'): 'meeting_handoff_hidden',
     ('POST', '/v1/daemon/stop'): 'stop_needs_the_launch_token',
+    ('GET', '/v1/daemon'): 'state_needs_the_launch_token',
+    ('POST', '/v1/daemon/retire'): 'retire_needs_the_launch_token',
     ('GET', '/v1/openapi.json'): 'openapi_has_no_owner_data',
 }
 # Routes that act for no owner, so the owner rules do not apply to them.
-OWNERLESS = {('POST', '/v1/daemon/stop'), ('GET', '/v1/openapi.json')}
+OWNERLESS = {('POST', '/v1/daemon/stop'), ('GET', '/v1/daemon'), ('POST', '/v1/daemon/retire'),
+             ('GET', '/v1/openapi.json')}
 RAW_MEETINGS = {route for route in ROUTES if route[1].startswith('/v1/meetings')}
 
 
@@ -529,6 +532,20 @@ class IsolationTests(unittest.IsolatedAsyncioTestCase):
             # Only the per-launch token on this computer stops the daemon; no API token does.
             self.assertEqual((status, payload['error']['code']), (403, 'forbidden'))
             self.assertEqual(self.d.stops, [])
+
+    async def state_needs_the_launch_token(self):
+        status, payload = await self.call('GET', '/v1/daemon')
+        if self.identity == 'launch':
+            self.assertEqual((status, set(payload)), (200, {'server', 'calls', 'retiring', 'others'}))
+        else:
+            self.assertEqual((status, payload['error']['code']), (403, 'forbidden'))
+
+    async def retire_needs_the_launch_token(self):
+        status, payload = await self.call('POST', '/v1/daemon/retire', {})
+        if self.identity == 'launch':
+            self.assertEqual((status, payload['retiring']), (409, False))   # owner A's call is live
+        else:
+            self.assertEqual((status, payload['error']['code']), (403, 'forbidden'))
 
     async def openapi_has_no_owner_data(self):
         status, payload = await self.call('GET', '/v1/openapi.json')

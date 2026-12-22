@@ -1506,7 +1506,11 @@ class TunnelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(configured_url({'SMITLINE_PUBLIC_URL': 'https://calls.example.com/'}),
                          'https://calls.example.com')
         self.assertIsNone(configured_url({}))
-        for bad in ('http://calls.example.com', 'https://calls.example.com/path'):
+        # One address for two call servers: the proxy in front takes the path off.
+        self.assertEqual(configured_url({'SMITLINE_PUBLIC_URL': 'https://calls.example.com/s/blue/'}),
+                         'https://calls.example.com/s/blue')
+        for bad in ('http://calls.example.com', 'https://calls.example.com/a?b=c', 'https://calls.example.com/../x',
+                    'https://calls.example.com//x', 'https://calls.example.com/a#b'):
             with self.assertRaises(TunnelError):
                 configured_url({'SMITLINE_PUBLIC_URL': bad})
 
