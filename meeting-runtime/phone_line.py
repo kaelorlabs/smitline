@@ -140,6 +140,7 @@ class UtteranceJoiner:
         self.gap_ms = gap_ms
         self.speaker = None
         self.parts = []
+        self.starts = []  # when each part started (start_ms)
         self.last_end = None
 
     def add(self, speaker, text, start_ms=None, end_ms=None):
@@ -153,14 +154,21 @@ class UtteranceJoiner:
         if previous and text and previous[-1] in '.?!,;:' and text[0].isalnum():
             text = ' ' + text  # "Let me check." + "I can" must not read "check.I can"
         self.parts.append(text)
+        self.starts.append(start_ms)
         if end_ms is not None:
             self.last_end = end_ms
         return flushed
 
+    def drop_from(self, ms):
+        """Take back the parts that start at `ms` or later: they were never heard."""
+        keep = next((i for i, start in enumerate(self.starts) if start is not None and start >= ms),
+                    len(self.parts))
+        del self.parts[keep:], self.starts[keep:]
+
     def flush(self):
         text = ''.join(self.parts).strip()
         speaker = self.speaker
-        self.parts = []
+        self.parts, self.starts = [], []
         return [(speaker, ' '.join(text.split()))] if text else []
 
 
@@ -538,7 +546,9 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
         self.greet_name = None  # the owner's first name for the hello, on a call to their own phone
         self.other_name = None  # the other side's full name, when the profile or brief knows it
-        self._agent_said = ''  # everything the agent has said
+        self._agent_said = ''  # everything the agent has said (not a hello that was talked over)
+        self._opening_ms = None  # when its hello began, in the transcript's time
+        self._opening_out = None  # seconds of audio since then: queued, or played
         self._agent_turn = ''  # what it has said in its current turn
         self.heard_other = asyncio.Event()
         self.last_output_at = None
@@ -931,6 +941,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self._line_sound(self.detector.level > MUSIC_LEVEL_DB, now)
         if change:
             self._note('vad_' + change)
+            if change == 'start':
+                self._line_began = now
+            else:
+                self._line_quiet_at = now - self.detector.end_ms / 1000
         if self.detector.speech_ms >= LISTEN_FIRST_MS:
             self._listen_first()  # they talk over the opening (phone_menu.py)
         if change == 'end':
@@ -954,6 +968,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self._live_ended()
 
     def _output_audio(self, event):
+        if self._old_hello and self._in_old_hello(event):
+            return  # the rest of a hello that was talked over (phone_menu.py)
         if self.at_menu:
             self._hold_back(event)  # a menu hears nothing from the voice (phone_menu.py)
             return
@@ -963,6 +979,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             # GPT-Live streams silence between turns: only its speech keeps a call from going quiet.
             self.last_activity = now
             self._speech_out_at = now
+            self._opening_out = self._opening_out or 0.0
             if self.holdbook.on_hold:
                 self._voice_spoke_on_hold()  # someone picked up (phone_hold.py)
         self._note('delta', bytes=len(event.get('delta') or '') * 3 // 4)
@@ -972,6 +989,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             self.stats['responseDelaysMs'].append(int((now - self._awaiting_reply_since) * 1000))
             self._awaiting_reply_since = None
         if self.pacer is not None:
+            if self._opening_out is not None:
+                self._opening_out += len(event['delta']) * 3 // 4 / 8000
             self.pacer.offer(event['delta'])
 
     def _handle_live_event(self, event):
@@ -1003,6 +1022,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                     self._start_voicemail_hangup('voicemail_left')
                 else:
                     self._start_hangup('hangup', yield_to_speech=True)
+        elif kind == 'session.instructions.appended':
+            self._told_at = time.monotonic()  # the voice has it (phone_menu.py)
         elif kind == 'error':
             error = event.get('error') or {}
             self.ctx.event('call.voice_error', code=error.get('code') or 'live_error')
@@ -1165,6 +1186,9 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
     def _transcript(self, event):
         now = time.monotonic()
         source = 'other' if 'input_transcript' in event['type'] else 'agent'
+        if source == 'agent' and self._old_hello:
+            self._new_words.append(event)  # of its new hello, when that is next (phone_menu.py)
+            return
         if source == 'agent' and self.at_menu:
             self._hold_back(event)
             return
@@ -1186,6 +1210,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             self._other_spoke_at = now
             self._heard_words(delta, now)  # a hold queue or a person? (phone_hold.py)
         if source == 'agent':
+            if self._opening_ms is None:
+                self._opening_ms = event.get('start_ms')
             self._agent_said += delta
             self._agent_turn += delta
         if delta.strip():
@@ -1312,7 +1338,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
 
     def _settle_disclosure(self):
         """At the end of an outgoing call the agent spoke on, record a missing disclosure."""
-        if self.inbound or self.disclosed.is_set() or not self._agent_said.strip():
+        if self.inbound or self.disclosed.is_set() or not self._agent_spoke():
             return
         self.ctx.disclosure = False
         self.ctx.event('call.disclosure', verified=False)
@@ -1320,11 +1346,15 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
     def _goodbye_cue(self, text):
         return goodbye_cue(self.brief, text, disclosed=self.inbound or self.disclosed.is_set())
 
+    def _agent_spoke(self):
+        """The agent has spoken on this call, if only a hello that was talked over."""
+        return bool(self._agent_said.strip() or self._cuts)
+
     def _owes_disclosure(self):
         """An outgoing call the agent has spoken on has not yet said it is an AI. Never on a call
         to the owner's own phone, which counts as disclosed from the start."""
         return not (self.inbound or self.disclosed.is_set() or self.live is None
-                    or not self._agent_said.strip() or self.finished.is_set())
+                    or not self._agent_spoke() or self.finished.is_set())
 
     async def _disclose_before_ending(self, reason):
         """Before an outgoing call ends, have the agent say it is an AI if it has not yet.
