@@ -166,10 +166,12 @@ class FakeJudge:
     def __init__(self):
         self.kinds = []
         self.asked = []
+        self.earlier = []  # what was said before each
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
 
     async def decide(self, earlier, latest):
         self.asked.append(latest)
+        self.earlier.append(list(earlier))
         answer = self.kinds.pop(0) if self.kinds else 'other'
         return answer if isinstance(answer, tuple) else (answer, 0.95)
 

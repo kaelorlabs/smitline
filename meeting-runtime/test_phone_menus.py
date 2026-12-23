@@ -437,6 +437,54 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('It is 4471.', self.h.guide.asked[2][1])
         await self.end(ws, task)
 
+    async def test_the_agent_is_asked_even_when_the_guide_does_not_say_what_for(self):
+        # The fast model chose ask_agent with no words 3 times in 8 (2026-12-22): nobody was asked.
+        record, session, ws, live, task = await self.call(canDo='Answer questions')
+        self.h.guide.steps = [{'action': 'ask_agent', 'words': ''}]
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done())
+        self.h.guide.steps = [{'action': 'ask_agent', 'words': 'the number of the account'}]
+        self.hears(live, 'Enter your account number.', 'menu')  # it repeats itself: asked once
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done())
+        self.assertEqual([m['text'] for m in session.desk.messages],
+                         ['The phone menu asks for this: Enter your account number.'])
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        await session.instruct('It is 4471.', silent=True)
+        await until(lambda: self.keys(ws) == ['4', '4', '7', '1', '#'], 6)
+        await self.end(ws, task)
+
+    async def test_the_key_that_ends_a_number_can_be_named_after_it(self):
+        # The transcript shows a long entry only as how many keys it was; the guide is told which.
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '447-1982'}, {'action': 'press', 'keys': '#'},
+                              {'action': 'wait'}]
+        self.hears(live, 'Please enter your account number.', 'menu')
+        await until(lambda: len(self.events(record, 'call.keys_pressed')) == 1, 6)
+        self.assertNotIn('4471982', self.h.guide.asked[0][1])
+        self.hears(live, 'Then press the pound key.', 'menu')
+        await until(lambda: self.keys(ws) == [*'4471982#'], 4)
+        self.assertIn('The number pressed last: 4471982', self.h.guide.asked[1][1])
+        self.hears(live, 'One moment.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 3 and session._menu_task.done())
+        self.assertNotIn('4471982', self.h.guide.asked[2][1])  # a short choice is in the transcript
+        self.assertEqual([e['keys'] for e in self.events(record, 'call.keys_pressed')],
+                         ['7 keys', '#'])
+        self.assertNotIn('4471982', str(session.ctx.transcript) + str(live.appends)
+                         + str(self.h.service.events(record['id'])))
+        await self.end(ws, task)
+
+    async def test_a_sentence_in_two_pieces_is_judged_with_its_start(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        self.hears(live, 'Please enter your account number,', ('menu', 0.64))
+        await until(lambda: self.events(record, 'call.line_judged'))
+        self.assertFalse(session.at_menu)  # not sure enough alone
+        self.hears(live, ' followed by the pound key.', 'menu')
+        await until(lambda: self.keys(ws) == [*'4471#'], 6)
+        self.assertEqual((self.h.judge.earlier[-1], self.h.judge.asked[-1]),
+                         ([('other', 'Please enter your account number,')], 'followed by the pound key.'))
+        await self.end(ws, task)
+
     async def test_after_a_menu_likely_a_menu_is_enough(self):
         record, session, ws, live, task = await self.call()
         self.hears(live, 'For existing accounts, press 2. Or stay on the line.', ('menu', 0.56))
@@ -656,16 +704,29 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.end(ws, task)
 
     async def test_a_key_the_menu_has_not_named_is_not_pressed(self):
-        async def step(**said):
+        async def step(line, model='m', **said):
             async def post(_payload):
                 return {'output': [{'type': 'message', 'content': [
                     {'type': 'output_text', 'text': json.dumps({'words': '', **said})}]}]}
-            found, _tokens = await phone_menu.MenuGuide('key', model='m', post=post).step('', '')
+            guide = phone_menu.MenuGuide('key', model=model, post=post)
+            found, _tokens = await guide.step('', phone_menu.menu_input([], line))
             return found['action']
-        self.assertEqual(await step(offer='', action='press', keys='1'), 'wait')
-        self.assertEqual(await step(offer='press two', action='press', keys='2'), 'press')
-        self.assertEqual(await step(offer='', action='press', keys='0'), 'press')
-        self.assertEqual(await step(offer='', action='press', keys='4471982#'), 'press')
+        fast = phone_menu.MENU_MODEL
+        for line, key in (('If this is correct, press 1.', '1'), ('For English, press two.', '2'),
+                          ('Pour le service en français, faites le trois.', '3'),
+                          ('Then press the pound key.', '#'), ('How can I help?', '0'),
+                          ('Enter your account number.', '4471982#')):
+            self.assertEqual(await step(line, fast, offer='', action='press', keys=key), 'press', line)
+        # The fast model guesses at half a sentence: the reasoning model is asked, and is believed
+        # when it copies what named the key.
+        for line in ('For service in English', 'Your order 4471982 is on its way. For help,'):
+            with self.assertRaises(phone_menu.NotNamed):
+                await step(line, fast, offer='For service in English', action='press', keys='3')
+        self.assertEqual(await step('For service in English', offer='', action='press', keys='1'), 'wait')
+        self.assertEqual(await step('Drücken Sie zwei.', offer='Drücken Sie zwei', action='press',
+                                    keys='2'), 'press')
+        with self.assertRaises(ValueError):  # nothing to say is no answer either
+            await step('For billing, say billing.', offer='say billing', action='say', keys='')
 
     def test_the_fast_model_is_paid_for_at_its_own_price(self):
         from call_costs import call_cost

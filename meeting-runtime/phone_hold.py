@@ -406,6 +406,11 @@ class HoldMixin:
         waking = self._waking
         earlier = [(entry.get('speaker'), entry.get('text')) for entry in self.ctx.transcript[-12:]
                    if entry.get('speaker') in ('agent', 'other')]
+        # The start of what they are saying, judged before the rest came: "Enter your number," and
+        # then "followed by the pound key." says nothing alone.
+        before = ' '.join(''.join(self.joiner.parts).split())
+        if self.joiner.speaker == 'other' and before.endswith(text) and before != text:
+            earlier.append(('other', before[:-len(text)].strip()))
         from hold_judge import sure
         try:
             ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
