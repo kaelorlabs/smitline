@@ -30,7 +30,7 @@ from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_prompts import (
-    DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, delegation_config, disclosure_reminder, goodbye_cue,
+    DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, ai_reminder, delegation_config, disclosure_reminder, goodbye_cue,
     contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
     voicemail_disclosure,
 )
@@ -109,8 +109,12 @@ CONNECT_TIMEOUT = RING_SECONDS + 45.0
 LIVE_CONNECT_TIMEOUT = 20.0
 # Extra time past maxMinutes before a connected call is ended regardless.
 OVERRUN_SECONDS = 180.0
+# The voice has opened once it has said this many words; fewer is a hello that was cut off.
+OPENING_WORDS = 8
 # How long a hang-up waits for a missing AI disclosure to be said first.
 DISCLOSE_BEFORE_END_SECONDS = 10.0
+# How often the voice is asked for the rest of its hello, when people keep cutting in on it.
+OPENING_REMINDERS = 3
 # How many times a hang-up may give way to the other person still talking.
 MAX_HANGUP_YIELDS = 2
 # After a goodbye: how often to look, and how recent a line from them still counts as talking
@@ -544,6 +548,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.backend_model = None
         self.voice_model = None  # the GPT-Live model of its voice sessions (config)
         self.disclosed = asyncio.Event()  # the agent said it is an AI acting for the owner
+        self._reminders = 0  # how often it was asked to, after someone cut in before it had
+        self._reminded_at = 0.0
+        self._over_voice = False  # they started talking while the voice was heard
+        self._cut_in = False  # and went on for longer than a murmur, or the voice stopped for them
         self.greet_name = None  # the owner's first name for the hello, on a call to their own phone
         self.other_name = None  # the other side's full name, when the profile or brief knows it
         self._agent_said = ''  # everything the agent has said (not a hello that was talked over)
@@ -943,8 +951,11 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             self._note('vad_' + change)
             if change == 'start':
                 self._line_began = now
+                self._over_voice = self.pacer.speech_pending()
             else:
                 self._line_quiet_at = now - self.detector.end_ms / 1000
+        if self._over_voice and self.detector.speech_ms >= TURN_MIN_MS:
+            self._cut_in = True
         if self.detector.speech_ms >= LISTEN_FIRST_MS:
             self._listen_first()  # they talk over the opening (phone_menu.py)
         if change == 'end':
@@ -1209,6 +1220,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             self.heard_other.set()
             self._other_spoke_at = now
             self._heard_words(delta, now)  # a hold queue or a person? (phone_hold.py)
+            self._remind_opening()  # they cut in: had it said that it is an AI?
         if source == 'agent':
             if self._opening_ms is None:
                 self._opening_ms = event.get('start_ms')
@@ -1296,6 +1308,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                 self.pacer.flush()
                 await self._twilio_send({'event': 'clear'})
                 self.stats['interruptionsFollowed'] += 1
+                self._cut_in = self._cut_in or self._line_began > self._reminded_at
                 self.ctx.event('call.interrupted')
                 return
             if now - heard_at >= YIELD_WINDOW:
@@ -1342,6 +1355,22 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             return
         self.ctx.disclosure = False
         self.ctx.event('call.disclosure', verified=False)
+
+    def _remind_opening(self):
+        """A person cut in before the agent said that it is an AI, which ends its hello: it is asked
+        to say so in its next words, not only as the call ends (_disclose_before_ending), and again if
+        they cut in on that too. A murmur it talks through ("mm-hmm") is not cutting in: the rest of
+        the hello is coming."""
+        if (not self._cut_in or self._reminders >= OPENING_REMINDERS or not self._owes_disclosure()
+                or not self.person_heard or self.voicemail_heard or self.at_menu or self._machine_on
+                or self._hanging_up or len(self._agent_said.split()) < OPENING_WORDS
+                or states_ai(self._agent_said)):
+            return
+        self._reminders += 1
+        self._reminded_at = time.monotonic()
+        self._over_voice = self._cut_in = False  # until they cut in again
+        self._note('ai_reminder')
+        self._spawn(self.live.append('session.instructions.append', ai_reminder(self.brief)))
 
     def _goodbye_cue(self, text):
         return goodbye_cue(self.brief, text, disclosed=self.inbound or self.disclosed.is_set())

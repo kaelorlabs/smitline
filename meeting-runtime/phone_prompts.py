@@ -523,6 +523,14 @@ HANGUP_YIELDED = ('The other person spoke after you said goodbye. Listen and ans
                   'call again only when the conversation is really over.')
 
 
+def ai_reminder(brief):
+    """Sent when a person cut in before the agent had said that it is an AI."""
+    who = brief.on_behalf_of
+    return (f"They have not heard yet that you are {who}'s AI assistant. Say so in passing at the start "
+            f'of what you say next, for example: "I\'m {who}\'s AI assistant." Then answer them. Do not '
+            'mention this note.')
+
+
 def disclosure_reminder(brief):
     """Sent when the call is ending and the agent has not said it is an AI."""
     who = brief.on_behalf_of

@@ -4,6 +4,7 @@
 
 - **No more buzz in the voice's pauses.** When little of the voice's audio was waiting at the phone provider, a pause was made longer by sending its last 20 ms again, up to 15 times in a row. A breath or the end of a word repeated like that is a short whirring sound. Pauses are now made longer with silence.
 - **A whole hello for people who talk over the first one.** When someone answered just as the voice was opening, the voice stopped to listen, but they could then hear the end of its old sentence, or wait up to 6 seconds for it to start again. The rest of the old hello is now dropped, and the voice is told to say a whole new one once they finish, which it starts about a second later. "Hello?" alone is enough to tell that a person is there. If they talk again just as the new hello starts, they get another. A hello that was talked over no longer counts as said, in the transcript or in `disclosureVerified`. Menus and recorded greetings that pause still hear nothing.
+- **The AI part of a hello that was cut short comes next, not at the end.** When someone cut in further into the hello ("Sorry, who is this?"), the voice answered them, and said that it is an AI assistant only as the call ended. It is now asked to say so at the start of its answer, and again if they cut in on that too. A "mm-hmm" while it talks does not count as cutting in.
 
 ## 0.3.22 — 2026-12-23
 

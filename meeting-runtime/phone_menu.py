@@ -422,6 +422,7 @@ class MenuMixin:
             self.ctx.add_transcript(speaker, said)
         self._agent_said = self._agent_turn = self._agent_latest = ''
         self._unanswered = 0
+        self._over_voice = self._cut_in = False  # a whole new hello follows
         if not self.calling_owner:
             self.disclosed.clear()
             self.ctx.disclosure = None

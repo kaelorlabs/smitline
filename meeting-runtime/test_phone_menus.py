@@ -1057,6 +1057,7 @@ class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(before, 1.0)
         await asyncio.sleep(0.1)
         self.assertEqual((len(self.told(live)), self.asked(live)), (1, []))  # asked for once
+        self.assertFalse(session._cut_in)                               # a whole hello, so no more to add
         self.assertIn('that you are calling on behalf of Robin, why,', self.told(live)[0])
         self.assertIn('that you are their AI assistant', self.told(live)[0])
         self.assertFalse(session.at_menu)
@@ -1336,6 +1337,102 @@ class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('a short hello by first name (Robin) and why you are calling.', self.told(live)[0])
         self.assertNotIn('on behalf of', self.told(live)[0])
         self.assertTrue(session.disclosed.is_set())      # nothing to disclose to them
+        await self.end(ws, task)
+
+    # Cutting in further into the hello ---------------------------------------------------------
+
+    CUT = "Hi, I'm calling on behalf of Robin about a table for this Friday."
+
+    async def cut_in_on(self, hello=CUT, words='Sorry, who is this?', talk=0.6, **overrides):
+        """A person answers, the voice says HELLO, and they talk for `talk` seconds over it."""
+        record, session, ws, live, task = await self.call(**overrides)
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await until(lambda: self.h.judge.asked)
+        self.says(live, self.OLD, hello, seconds=1.5)
+        await until(lambda: self.heard(ws, self.OLD) > 0.1)
+        self.talks(ws, talk)
+        self.stops(ws)
+        await until(lambda: not session.detector.speaking and session.detector.last_speech_ms)
+        self.says(live, self.OLD, seconds=0.5)
+        self.hears(live, words, 'person')
+        await until(lambda: words in session._other_turn)
+        await asyncio.sleep(0.05)
+        return record, session, ws, live, task
+
+    def ai_notes(self, live):
+        return [c for _, c in live.appends if "not heard yet that you are Robin's AI assistant" in c]
+
+    async def test_who_cuts_in_before_the_ai_part_hears_it_next(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        self.assertEqual(self.events(record, 'call.listening_first'), [])  # they had said hello before
+        self.assertEqual(len(self.ai_notes(live)), 1)
+        await until(lambda: self.events(record, 'call.interrupted'))   # the voice stops for them
+        self.hears(live, 'Hello?', 'person')                           # the same interruption goes on
+        await until(lambda: 'Hello?' in session._other_turn)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.ai_notes(live)), 1)
+        self.says(live, self.NEW, ' For two people.')
+        self.hears(live, 'And what time?', 'person')
+        await until(lambda: 'And what time?' in session._other_turn)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.ai_notes(live)), 1)     # not again: they did not cut in
+        self.says(live, self.NEW, " I'm Robin's AI assistant. At seven.")
+        await until(lambda: session.disclosed.is_set())
+        await self.end(ws, task)
+
+    async def test_who_cuts_in_again_before_it_was_said_has_it_said_later(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        for times in range(2, 6):
+            self.says(live, self.NEW, ' Oh, and', seconds=1.5)
+            await until(lambda: session.pacer.speech_pending())
+            self.talks(ws, 0.6)
+            self.stops(ws)
+            await until(lambda: session._cut_in and not session.detector.speaking)
+            self.says(live, self.NEW, seconds=0.3)
+            self.hears(live, 'And for how many?', 'person')
+            await until(lambda: 'And for how many?' in session._other_turn)
+            await asyncio.sleep(0.05)
+            self.assertEqual(len(self.ai_notes(live)), min(times, 3))
+            session._other_turn = ''
+        await self.end(ws, task)
+
+    async def test_a_murmur_is_not_cutting_in(self):
+        record, session, ws, live, task = await self.cut_in_on(words='Mm-hmm', talk=0.24)
+        self.assertEqual((session._cut_in, self.ai_notes(live)), (False, []))
+        await self.end(ws, task)
+
+    async def test_a_short_word_the_voice_stops_for_is_cutting_in(self):
+        record, session, ws, live, task = await self.cut_in_on(words='Who?', talk=0.24)
+        await until(lambda: self.events(record, 'call.interrupted'))
+        self.hears(live, 'Who is this?', 'person')
+        await until(lambda: len(self.ai_notes(live)) == 1)
+        await self.end(ws, task)
+
+    async def test_who_cuts_in_after_the_ai_part_has_heard_it(self):
+        record, session, ws, live, task = await self.cut_in_on(
+            "Hi, I'm calling for Robyn about a table for Friday. I'm an AI assistant.")  # Robin, misheard
+        self.assertGreater(session.detector.last_speech_ms, 300)
+        self.assertEqual(self.ai_notes(live), [])
+        await self.end(ws, task)
+
+    async def test_the_owner_on_their_own_phone_is_told_nothing(self):
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550142'
+        record, session, ws, live, task = await self.cut_in_on(
+            'Hey Robin, your table for this Friday at seven is booked.')
+        self.assertEqual((session._cut_in, self.ai_notes(live)), (True, []))
+        await self.end(ws, task)
+
+    async def test_a_machine_is_not_told_that_the_voice_is_an_ai(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        for flag in ('voicemail_heard', 'at_menu', '_machine_on', '_hanging_up'):
+            session._cut_in, session._reminders, was = True, 0, getattr(session, flag)
+            setattr(session, flag, True)
+            session._remind_opening()
+            setattr(session, flag, was)
+            self.assertEqual(session._reminders, 0, flag)
+        session._remind_opening()                          # and a person is
+        self.assertEqual(session._reminders, 1)
         await self.end(ws, task)
 
 
