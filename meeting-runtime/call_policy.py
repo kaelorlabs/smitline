@@ -7,6 +7,7 @@ brief is read (call_brief.emergency_number). Rehearsals ring the owner and skip 
 A meeting's dial-in number gets them too, unless it is a meeting platform's published bridge
 (call_hooks.check_dial_in).
 """
+from contextlib import nullcontext
 from datetime import datetime, time, timedelta, timezone
 import json
 import math
@@ -315,6 +316,13 @@ class DoNotCallList:
         """Entries taken off the list, kept on record."""
         return [entry for entry in self.entries() if is_removed(entry)]
 
+    def _shared(self):
+        """Held against the other call server of this data folder too (servers.py)."""
+        if self.path is None:
+            return nullcontext()
+        from file_lock import file_lock
+        return file_lock(self.path)
+
     def _save(self, entries):
         if self.path is None:
             self._memory = entries
@@ -353,7 +361,7 @@ class DoNotCallList:
             if item.get('callId'):
                 entry['callId'] = str(item['callId'])[:40]
             added.append(entry)
-        with self._lock:
+        with self._lock, self._shared():
             entries = self.entries()
             refused = sorted({entry['number'] for entry in entries
                               if entry.get('number') in gone and not is_removed(entry)
@@ -378,7 +386,7 @@ class DoNotCallList:
         Returns the entry."""
         number = normalize_phone(number, 'number')
         stamp = _stamp(now)
-        with self._lock:
+        with self._lock, self._shared():
             entries = self.entries()
             entry = next((item for item in entries
                           if item.get('number') == number and not is_removed(item)), None)
@@ -400,7 +408,7 @@ class DoNotCallList:
         by = ' '.join(str(by or '').split())[:100]
         if not reason or not by:
             raise ValueError('lifting a number needs a reason and who lifts it')
-        with self._lock:
+        with self._lock, self._shared():
             entries = self.entries()
             entry = next((item for item in entries
                           if item.get('number') == number and not is_removed(item)), None)

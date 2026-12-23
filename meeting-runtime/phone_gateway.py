@@ -57,12 +57,15 @@ def create_gateway_app(line, service, *, current_url, owner=LOCAL_OWNER):
             raise web.HTTPForbidden(text='no public address')
         return base.rstrip('/')
 
-    async def verified_params(request, for_owner):
+    async def verified_params(request, for_owner, *, at_origin=False):
         params = dict(await request.post())
-        url = base_url() + request.path_qs
+        base = base_url()
+        # A number's own address has no server's path in it (servers.py), whichever server answers.
+        bases = {base, '/'.join(base.split('/')[:3])} if at_origin else {base}
         provided = (request.headers.get('X-Twilio-Signature')
                     or request.headers.get('X-SignalWire-Signature'))
-        if not any(valid_signature(key, url, params, provided) for key in keys(for_owner)):
+        if not any(valid_signature(key, each + request.path_qs, params, provided)
+                   for key in keys(for_owner) for each in bases):
             raise web.HTTPForbidden(text='invalid signature')
         return params
 
@@ -156,7 +159,7 @@ def create_gateway_app(line, service, *, current_url, owner=LOCAL_OWNER):
         except ValueError:
             called = None
         called_owner = await number_owner(called)
-        params = await verified_params(request, called_owner or owner)
+        params = await verified_params(request, called_owner or owner, at_origin=True)
         if called_owner is None:
             return web.Response(text=REJECT, content_type=XML)
         env = line.environ()

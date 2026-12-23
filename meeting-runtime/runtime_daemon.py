@@ -634,6 +634,7 @@ def create_app(
     api_tokens=None,
     server_mode=False,
     on_stop=None,
+    servers=None,
 ):
     if server_mode:
         require_server_bind(bind_host, api_tokens)
@@ -846,17 +847,43 @@ def create_app(
             raise web.GracefulExit()
         asyncio.get_running_loop().call_later(0.2, graceful_exit)
 
-    async def stop_daemon(request):
+    def local_token_only(request):
         # Only the per-launch token on this computer may stop the daemon, not a
         # server-mode API token held by a remote program.
         _, _, credential = request.headers.get('Authorization', '').partition(' ')
         if not _bearer_matches(credential, token):
             return _json_error(403, 'forbidden', 'only the local token on this computer can stop Smitline')
+        return None
+
+    def server_state():
+        return {'server': getattr(servers, 'name', None), 'calls': call_service.busy(),
+                'retiring': call_service.retiring, 'others': servers.others() if servers else []}
+
+    async def daemon_state(request):
+        """This call server and how many calls it runs (servers.py), for what replaces it."""
+        return local_token_only(request) or web.json_response(server_state())
+
+    async def retire_daemon(request):
+        """Take no more calls, if none is running: 200 once it can be stopped, else 409."""
+        refused = local_token_only(request)
+        if refused is not None:
+            return refused
+        retired = call_service.retire()
+        return web.json_response(server_state(), status=200 if retired else 409)
+
+    async def stop_daemon(request):
+        refused = local_token_only(request)
+        if refused is not None:
+            return refused
         (on_stop or request_stop)()
         return web.json_response({'stopping': True}, status=202)
 
+    from server_relay import create_relay
+    from servers import Servers
+    servers = servers or Servers(Path(root) / 'servers')
+    relay = create_relay(servers)
     app = web.Application(
-        middlewares=(auth_middleware, error_middleware),
+        middlewares=(auth_middleware, error_middleware, relay),
         client_max_size=max_body_bytes,
     )
     app.runtime_daemon = daemon
@@ -871,7 +898,10 @@ def create_app(
     if call_service is None and call_service_factory is not None:
         call_service = call_service_factory(daemon)
     app.call_service = call_service
+    app.servers = servers
     if call_service is not None:
+        app.router.add_get('/v1/daemon', daemon_state)
+        app.router.add_post('/v1/daemon/retire', retire_daemon)
         from call_api import register_call_routes
         register_call_routes(app, call_service, read_json=read_json, public_json=_public_json,
                              sse_heartbeat_interval=sse_heartbeat_interval)
@@ -880,6 +910,7 @@ def create_app(
     async def on_cleanup(_app):
         if call_service is not None:
             await call_service.shutdown()
+        await relay.close()
         daemon.close()
 
     app.on_cleanup.append(on_cleanup)

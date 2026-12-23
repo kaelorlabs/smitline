@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A new version can start while the old one finishes its calls.** Two daemons can now share one data folder on one computer, each with a name (`SMITLINE_SERVER_NAME`, such as `blue` and `green`). Each keeps its own calls and meetings: a daemon that starts no longer closes, or takes over, those the other one runs, and picks up only what a server that is gone left behind. Whatever is asked about a call at one of them (`get_call`, `wait_for_call`, instructions, a recording, listening in) is passed on to the one running it, so an app keeps one address. A `start_call` sent again to the new server still dials nobody twice, and limits count both. `POST /v1/daemon/retire` (this computer's token only) says when a server has no calls left and takes no more. Without a name nothing changes.
+- **`SMITLINE_PUBLIC_URL` can have a path**, such as `https://calls.example.com/s/blue`, so a proxy can serve two servers at one address. The proxy takes the path off.
+
 ## 0.3.22 — 2026-12-23
 
 - **What the voice said shows up in the transcript when it has said it.** Its words became a line only when the other side spoke next, so an agent following a call live saw them seconds late. They are a line now once the voice has been quiet for a second and a half.
