@@ -44,6 +44,9 @@ MENU_HELD_SECONDS = 8.0
 KEY_WORDS = {'1': 'one un uno', '2': 'two deux dos', '3': 'three trois tres', '4': 'four quatre cuatro',
              '5': 'five cinq cinco', '6': 'six seis', '7': 'seven sept siete', '8': 'eight huit ocho',
              '9': 'nine neuf nueve'}
+DIGITS = {word: digit for digit, words in KEY_WORDS.items() for word in words.split()}
+DIGITS.update(dict.fromkeys(('zero', 'zéro', 'cero', 'oh'), '0'), **{str(n): str(n) for n in range(10)})
+READ_BACK_DIGITS = 4  # fewer in a row are a menu's keys, not a number
 LATEST = 'The latest words from the line:\n'
 ACTIONS = ('press', 'say', 'wait', 'ask_agent', 'person', 'voicemail', 'end')
 
@@ -118,11 +121,24 @@ def menu_input(transcript, latest, notes=(), entered=''):
              for entry in list(transcript or ())[-MENU_LINES:] if str(entry.get('text') or '').strip()]
     parts = ['The call so far:\n' + '\n'.join(lines)] if lines else []
     if entered:
-        parts.append(f'The number pressed last: {entered}')
+        parts.append(f'The number pressed last: {entered}' + read_back(latest, entered))
     if notes:
         parts.append('From the agent, during the call:\n' + '\n'.join(f'- {note}' for note in notes))
     parts.append(f'{LATEST}{latest}')
     return '\n\n'.join(parts)
+
+
+def read_back(words, entered):
+    """Whether a number the line says is the one that was entered. The model that picks the keys
+    confirmed a wrong one 8 times in 8 when it was read out digit by digit (2026-12-22)."""
+    spoken = ''.join(DIGITS.get(token, ' ')
+                     for token in re.findall(r'[^\W\d_]+|\d', words.lower())).split()
+    number = next((run for run in reversed(spoken) if len(run) >= READ_BACK_DIGITS), None)
+    if number is None:
+        return ''
+    entered = ''.join(key for key in entered if key.isdigit())
+    same = number in entered or entered in number  # or only its end, "ending in 1982"
+    return f'\nThe line now says the number {number}: {"the same" if same else "not the same"}.'
 
 
 class NotNamed(ValueError):

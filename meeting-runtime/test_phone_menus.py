@@ -473,6 +473,19 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
                          + str(self.h.service.events(record['id'])))
         await self.end(ws, task)
 
+    def test_a_number_the_line_reads_back_is_compared_with_the_one_entered(self):
+        for words, said in (
+                ('You entered 4 4 7 1 9 8 2. If this is correct, press 1.', '4471982: the same'),
+                ('You entered 4 4 7 1 9 2 8. If this is correct, press 1.', '4471928: not the same'),
+                ('I have 447-1983. Press 1 for yes or 2 for no.', '4471983: not the same'),
+                ('Four four seven one nine eight two, is that right?', '4471982: the same'),
+                ('The account ending in 1982. Press 1.', '1982: the same')):
+            self.assertIn(f'The line now says the number {said}.',
+                          phone_menu.menu_input([], words, entered='4471982#'))
+        for words in ('Then press the pound key.', 'Press 1 for yes, 2 for no, 3 to go back.'):
+            self.assertNotIn('The line now says', phone_menu.menu_input([], words, entered='4471982#'))
+        self.assertNotIn('The line now says', phone_menu.menu_input([], 'Call 4 4 7 1 9 8 2.'))
+
     async def test_a_sentence_in_two_pieces_is_judged_with_its_start(self):
         record, session, ws, live, task = await self.call()
         self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
