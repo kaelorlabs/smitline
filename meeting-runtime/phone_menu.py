@@ -45,6 +45,9 @@ MENU_HELD_SECONDS = 8.0
 LISTEN_FIRST_MS = 400
 # With nothing judged, the voice opens again once the line has been quiet this long.
 LISTEN_FIRST_QUIET = 2.5
+# A menu's question often comes in two pieces ("...Please say yes or", "no"), and each gets a step:
+# the same answer is not said again within this long.
+SAY_AGAIN_SECONDS = 4.0
 # How a menu's keys are written when not as digits. 0, * and # are not checked: 0 is worth a try on
 # any menu, and nobody guesses the others.
 KEY_WORDS = {'1': 'one un uno', '2': 'two deux dos', '3': 'three trois tres', '4': 'four quatre cuatro',
@@ -230,6 +233,7 @@ class MenuMixin:
     def _init_menu(self):
         self.at_menu = False        # a menu is on the line: the voice is not heard
         self._opening_cut = False   # the voice was stopped to listen (_listen_first)
+        self._menu_told_to_say = ('', 0.0)  # the last answer the voice was told to say, and when
         self._listened_first = False
         self._menu_guides = {}      # model -> its guide
         self.menu_model = MENU_MODEL
@@ -403,6 +407,10 @@ class MenuMixin:
             from phone_prompts import menu_say_cue
             self._menu_said = ''
             await self._leave_menu()
+            words, (told, at) = ' '.join(step['words'].split()), self._menu_told_to_say
+            if words.casefold() == told.casefold() and time.monotonic() - at < SAY_AGAIN_SECONDS:
+                return  # the rest of the question it is answering already
+            self._menu_told_to_say = (words, time.monotonic())
             await self.live.append('session.commentary.append', menu_say_cue(step['words']))
         elif action == 'ask_agent':  # the guide often leaves out what for: then the menu's own words
             self._ask_for_menu(step['words'] or latest)

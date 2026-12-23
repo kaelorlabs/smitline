@@ -86,6 +86,10 @@ DRAIN_TIMEOUT = 8.0
 # The opening starts when the other person has finished their hello (heard locally), or
 # after this long if they say nothing.
 OPENING_DELAY = 1.5
+# The voice's words become a line of the transcript once no more have come for this long. Before,
+# they waited for the other side's next words, so an agent following the call live saw what the
+# voice said seconds late, or only after the answer to it.
+AGENT_LINE_QUIET = 1.5
 # First words longer than a hello (a call screener, a voicemail greeting) have finished only
 # after this much quiet, not the detector's usual 450 ms; that waits out their pauses.
 OPENING_LONG_WORDS_MS = 1500
@@ -518,6 +522,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.live = None
         self.pacer = None
         self.joiner = UtteranceJoiner()
+        self._agent_line = None  # writes the voice's line once it has finished (_write_agent_line)
         self.connected = asyncio.Event()
         self.finished = asyncio.Event()
         self.canceled = False
@@ -1215,6 +1220,20 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                 self._agent_turn = delta if source == 'agent' else ''
         if source == 'agent' and self.joiner.speaker == 'agent':
             self._check_disclosure(self._agent_turn)
+            if self._agent_line is not None and not self._agent_line.done():
+                self._agent_line.cancel()
+            self._agent_line = self._spawn(self._write_agent_line())
+
+    async def _write_agent_line(self):
+        """The voice has said no more for a while: what it said is a line of the transcript now."""
+        await asyncio.sleep(AGENT_LINE_QUIET)
+        if self.joiner.speaker != 'agent':
+            return
+        for speaker, text in self.joiner.flush():
+            self.ctx.add_transcript(speaker, text)
+            self._check_disclosure(text)
+            self._agent_turn = ''
+        self.joiner.last_end = None  # what it says next is a new line, whatever its timing says
 
     def _maybe_follow_yield(self, heard_at):
         """The other person started talking: watch whether GPT-Live stops for them.

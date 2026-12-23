@@ -422,6 +422,30 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_voice_opens_again_when_nothing_was_written_down_to_judge(self):
         await self.opens_again(judged=False)
 
+    async def test_a_question_in_two_pieces_is_answered_once(self):
+        # "...Please say yes or", "no": a carrier's bot heard "No." twice (2026-12-23).
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'say', 'words': 'No'}, {'action': 'say', 'words': 'no'},
+                              {'action': 'say', 'words': 'Yes'}]
+        self.hears(live, 'Does your number contain a letter? Please say yes or', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done(), 4)
+        self.hears(live, 'no.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done(), 4)
+        self.hears(live, 'Is that right? Please say yes or no.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 3 and session._menu_task.done(), 4)
+        said = [c.rsplit(': ', 1)[1] for _k, c in live.appends if 'nothing before or after it' in c]
+        self.assertEqual(said, ['No', 'Yes'])
+        await self.end(ws, task)
+
+    async def test_the_voices_words_are_a_line_once_it_has_finished(self):
+        with unittest.mock.patch('phone_line.AGENT_LINE_QUIET', 0.05):
+            record, session, ws, live, task = await self.call()
+            self.says(live, "Hi, I'm calling on behalf of Robin.")
+            await until(lambda: ('agent', "Hi, I'm calling on behalf of Robin.") in self.lines(session))
+            self.says(live, 'Is this a good time?')  # later words are a line of their own
+            await until(lambda: ('agent', 'Is this a good time?') in self.lines(session))
+            await self.end(ws, task)
+
     async def test_a_speech_made_to_nobody_is_not_played_to_the_person(self):
         record, session, ws, live, task = await self.call()
         self.hears(live, self.MENU, 'menu')
