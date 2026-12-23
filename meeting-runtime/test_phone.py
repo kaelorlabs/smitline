@@ -596,7 +596,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         notes = config['input'][0]['content'][0]['text']
         self.assertIn('Smitline lets agents make calls.', notes)
         self.assertIn("Speaking with: Sam, Robin's close friend", notes)
-        self.assertNotIn('Pricing', notes)
+        self.assertIn('Pricing: about 6 cents a minute.', notes)  # details too, while they fit
         instructions = config['instructions']
         self.assertIn("You are calling Sam, Robin's close friend. Greet a person by their first name, "
                       'and a business or an office with a plain hello', instructions)

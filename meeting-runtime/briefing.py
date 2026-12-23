@@ -270,6 +270,8 @@ def _sections(profile, contact, session, owner, *, full):
 def voice_notes(profile, contact, session, owner):
     """The short reference summary the voice starts with; empty when there is none."""
     parts = _sections(profile, contact, session, owner, full=False)
+    if session.get('details'):  # last: what does not fit stays with the backend, which has it all
+        parts.append('Details:\n' + session['details'])
     if not parts:
         return ''
     return clip_tokens(VOICE_NOTES_PREFACE + '\n\n' + '\n\n'.join(parts), VOICE_NOTES_TOKENS)

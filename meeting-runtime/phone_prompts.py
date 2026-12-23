@@ -311,8 +311,11 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
          'to what is listed above. If asked for something you do '
          f'not know or may not agree to, say you will check with {who} and note it. Never make '
          'up facts, reasons, or plans that the brief does not give; say you do not know and that '
-         f'{who} will follow up. Never share anything under "Never share", and never read out '
-         'payment or account details.'),
+         f'{who} will follow up. Never share anything under "Never share". What your brief and notes give '
+         'for this call is there to be used: say it to the person or the automated system on the '
+         'call when they ask for it or the goal needs it, exactly as it was given, and a number '
+         'one digit at a time. Never guess a detail or fill in a part you do not have: ask your '
+         'backend for it. Never say a card number, a PIN, or a password.'),
         ('Call screening: if an automated assistant answers, let it finish. When it asks who is '
          f'calling, tell it in one sentence that you are calling on behalf of {who}, why, and that '
          'you are their AI assistant, then wait for the person.'),
