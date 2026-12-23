@@ -362,6 +362,7 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
         self.hears(live, self.MENU, 'menu')
         await until(lambda: self.keys(ws) == ['1'], 4)
+        self.h.guide.people = ('Hello?',)
         self.h.judge.kinds.append('person')
         live.push({'type': 'session.input_transcript.delta', 'delta': 'Hello?'})
         self.says(live, "Hi, I'm calling on behalf of Robin.")
@@ -370,6 +371,19 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(('agent', "Hi, I'm calling on behalf of Robin."),
                       self.lines(session) + [('agent', session._agent_turn)])
         self.assertEqual([c for k, c in live.appends if 'after the phone menu' in c], [])
+        await self.end(ws, task)
+
+    async def test_a_voice_bot_that_passes_for_a_person_is_still_answered_as_a_machine(self):
+        # A courier's bot, 2026-12-23: "What specifically can I help you with?" was a person to the
+        # judge, the voice chatted with it and read a number out, and the bot misheard it.
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'say', 'words': 'track a parcel'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.hears(live, 'What specifically can I help you with?', ('person', 0.84))
+        await until(lambda: any(c.endswith('nothing before or after it: track a parcel')
+                                for _k, c in live.appends), 4)
+        self.assertTrue(session._machine_on)
         await self.end(ws, task)
 
     async def test_a_speech_made_to_nobody_is_not_played_to_the_person(self):
@@ -416,7 +430,7 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         record, session, ws, live, task = await self.call()
         self.h.guide.steps = [{'action': 'say', 'words': 'billing'}]
         self.hears(live, 'In a few words, tell me why you are calling.', 'menu')
-        await until(lambda: any(c.endswith('nothing else: billing') for _k, c in live.appends))
+        await until(lambda: any(c.endswith('nothing before or after it: billing') for _k, c in live.appends))
         self.says(live, 'Billing.')
         await until(lambda: self.played(ws) >= 10, 4)
         await self.end(ws, task)
@@ -479,7 +493,8 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
                 ('You entered 4 4 7 1 9 2 8. If this is correct, press 1.', '4471928: not the same'),
                 ('I have 447-1983. Press 1 for yes or 2 for no.', '4471983: not the same'),
                 ('Four four seven one nine eight two, is that right?', '4471982: the same'),
-                ('The account ending in 1982. Press 1.', '1982: the same')):
+                ('The account ending in 1982. Press 1.', '1982: the same'),
+                ('I got 9 9 4 4 7 1 9 8 2. Is that right?', '994471982: not the same')):
             self.assertIn(f'The line now says the number {said}.',
                           phone_menu.menu_input([], words, entered='4471982#'))
         for words in ('Then press the pound key.', 'Press 1 for yes, 2 for no, 3 to go back.'):

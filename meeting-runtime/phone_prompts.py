@@ -200,7 +200,8 @@ def menu_pressed_note(shown):
 
 def menu_say_cue(words):
     """Cue for a menu that takes spoken answers."""
-    return f'The phone menu is waiting for a spoken answer. Say only this, and nothing else: {words}'
+    return ('The phone menu is waiting for a spoken answer. Say exactly this, with nothing before or after '
+            f'it: {words}')
 
 
 def after_menu_cue(brief):

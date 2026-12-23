@@ -415,6 +415,18 @@ class HoldMixin:
         try:
             ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
             found, confidence = await judge.decide(earlier, text)
+            answered = sure(found, confidence) == 'person' and self._machine_on and self.works_menus()
+            if answered:
+                # After a machine, the menu's guide, which weighs the whole call, has to agree that a
+                # person answered: the judge sees a few lines, and a voice bot that chats passes for
+                # a person with it (0.76 and 0.84 on a courier's, 2026-12-23), as does a recording
+                # that says it will get someone. Only a guide that would answer a machine, with a
+                # key or a word, says so: anything else leaves the person to the voice.
+                ahead = ahead or self._spawn(self._ask_guide(self._so_far(text)))
+                step = await ahead
+                answered = step is None or step['action'] not in ('press', 'say')
+                if not answered:
+                    found, confidence = 'menu', 1.0
         except asyncio.CancelledError:  # they talked on: judged with what they say next
             self._unjudged = f'{text} {self._unjudged}'
             if ahead is not None:
@@ -423,9 +435,10 @@ class HoldMixin:
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
                        waking=waking is not None)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
-        # Once a machine is on the line, what it says is a machine's until it is likely a person's: a
+        # Once a machine is on the line, what it says is a machine's until it is surely a person's: a
         # menu's options, a voice bot, the announcements while the call waits for someone.
-        machine = kind == 'menu' or (self._machine_on and found not in ('person', None))
+        # When the judge could not be asked at all, the voice is heard: nothing says it is a machine.
+        machine = kind == 'menu' or (self._machine_on and found is not None and kind != 'person')
         if ahead is not None and not machine:
             ahead.cancel()
         if self._hanging_up or self.finished.is_set():

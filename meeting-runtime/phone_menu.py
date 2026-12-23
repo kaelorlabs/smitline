@@ -93,7 +93,9 @@ def menu_instructions(brief, *, background='', can_ask=False):
            f'{who} that is not given below; the answer comes later as a note from the agent. '
            if can_ask else '')
         + 'person: a live person has answered and is talking with the caller now. Not a menu, a voice bot '
-        'or a recording, even one that says it will connect the call or get someone. '
+        'or a recording, even one that says it will connect the call or get someone. Someone who gives '
+        'their name, or talks the way people do, is a person also when they ask for a number: choose '
+        'person, and the caller answers them. '
         'voicemail: a voicemail greeting asks the caller to leave a message. '
         'end: the menu has made clear that this call cannot get any further.',
         f'When it offers languages, choose {language}. When no option fits, choose the one for an agent '
@@ -105,8 +107,12 @@ def menu_instructions(brief, *, background='', can_ask=False):
         'alone.',
         'Press or say only a menu choice, or a number or a detail that is given below for this call. '
         'A card number given below was given to be used on this call: when the line asks for the card '
-        'number, press it, or say it when the line takes only spoken answers, as with any other number. '
-        'A number the line takes either way is pressed. '
+        'number, give it as you would any other number. A number is always pressed first, '
+        'also when the line asks to say it or tell it: a line that takes a spoken number nearly always '
+        'takes its keys too, and keys are not misheard. Only when a line that takes spoken answers did '
+        'not take the keys, say the number alone. '
+        'A number the line read back right and still could not find is not given again: it has no '
+        'other one to try. '
         'Never make one up. Never give a PIN, a password or a card security code, or anything under "Never '
         'share": when the line asks for one, act as if it were not given. A choice that confirms, buys or accepts something counts as agreeing to it: only what '
         'is listed under "You may agree to". Telling it that a number it reads back is right does not '
@@ -140,7 +146,7 @@ def read_back(words, entered):
     if number is None:
         return ''
     entered = ''.join(key for key in entered if key.isdigit())
-    same = number in entered or entered in number  # or only its end, "ending in 1982"
+    same = entered.endswith(number)  # all of it, or only its end: "ending in 1982"
     return f'\nThe line now says the number {number}: {"the same" if same else "not the same"}.'
 
 
