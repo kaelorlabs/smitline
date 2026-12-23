@@ -56,7 +56,7 @@ export interface CallBrief {
   phoneMenus?: boolean;
   /** Phone only: how long the call may wait on hold in all, 1 to 180 minutes (default 60). Not counted toward maxMinutes. */
   maxHoldMinutes?: number;
-  /** Phone only: once a person is on the line, ring the owner's phone and connect them when they press 1. */
+  /** Phone only: once a person is on the line and agrees to it, ring the owner's phone and connect them when they press 1. */
   connectOwner?: boolean;
   notify?: { webhookUrl?: string };
   /** Meetings only: Smitline's virtual camera tile; the avatar is a PNG, JPEG, WebP, or SVG data: URI of up to 80 KB. */

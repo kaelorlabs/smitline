@@ -177,18 +177,23 @@ def phone_menus_handled(who):
             'itself: it presses the keys, and a note tells you when to say something. Until then say '
             'nothing to a machine: do not greet it, answer it, thank it, or say what you are pressing. '
             'Never say goodbye to one or end the call because it stopped talking: nobody has answered '
-            'yet. A machine never hears your opening, so when a person comes on, open with them as you '
+            'yet. Only if a menu keeps asking for the same key, and no note says one was pressed, hand '
+            'that key to your backend, saying which key the menu gave. A machine never hears your opening, so when a person comes on, open with them as you '
             f'would have: that you are calling on behalf of {who}, why, and that you are their AI '
             'assistant. Then carry on as usual.')
 
 
 def connect_owner_rule(who):
     """The voice's rule for a call the owner takes over once a person answers (connectOwner)."""
-    return (f'Connecting {who}: {who} wants to talk with the person themselves. Once a person answers, '
-            f"your system rings {who}'s phone by itself, and a note tells you. Tell the person you are "
-            f'getting {who} on the line, and keep them company until {who} joins. The call has not done '
-            f'its job until {who} has talked with a person: before that, do not say goodbye or hang up, '
-            'unless the person wants to end the call.')
+    return (f'Connecting {who}: {who} wants to talk with the person themselves. When a person answers, '
+            f'open as usual, then say that {who} would like to speak with them directly and ask whether '
+            f'you may put {who} on the line now. If they ask something first, answer from your brief, '
+            f"then ask again. When they agree, your system rings {who}'s phone by itself, and a note "
+            f'tells you: keep them company until {who} joins. Never say that {who} is coming, or that '
+            'you are connecting them, before that note. If they would rather not, do not press them: '
+            f'carry on with the goal yourself, or take a message for {who}. Until {who} has talked with '
+            'them, or they have said no, do not say goodbye or hang up, unless the person wants to end '
+            'the call.')
 
 
 def menu_pressed_note(shown):
@@ -390,6 +395,17 @@ DO_NOT_CALL_BACKEND = (
     'keep going.')
 
 
+# When Smitline works the menus itself (phone_menu.py), the backend's keys are a backup for a menu it
+# missed, and each is checked before it is pressed (_backup_refusal).
+PHONE_MENUS_BACKUP = (
+    'Phone menus: the system presses menu keys itself. Call press_keys only when the voice assistant '
+    'says a menu is still waiting for a key and none was pressed. keys holds digits 0-9, * and #. '
+    'Press only a key the menu named, or a number that the brief or the background gives for this '
+    'call. Never key in a PIN, a password or a card security code, or anything under "Never share". '
+    'The system checks each request and may refuse it: then tell the voice assistant why in one '
+    'short sentence, and do not ask again for the same menu.')
+
+
 def backend_instructions(brief, *, inbound=False, background='', hold=False, menus_handled=False):
     role = ('the voice assistant answering calls for' if inbound else
             'the voice assistant on a phone call made for')
@@ -409,7 +425,7 @@ def backend_instructions(brief, *, inbound=False, background='', hold=False, men
         ('Call end_call only after the assistant has said goodbye, the other party has ended the '
          'conversation, or a voicemail message was left. When the voice assistant says the call '
          'is going nowhere, end it with the reason not_productive.'),
-        (PHONE_MENUS_BACKEND if brief.phone_menus and not menus_handled else None),
+        ((PHONE_MENUS_BACKUP if menus_handled else PHONE_MENUS_BACKEND) if brief.phone_menus else None),
         (HOLD_BACKEND if hold else None),
         (call_requests.backend_instructions(brief.on_behalf_of, brief.can_do)
          if brief.can_do else None),
@@ -425,7 +441,7 @@ def delegation_config(brief, *, model=None, web_search=False, inbound=False, bac
     tools = [END_CALL_TOOL]
     if opts_out(brief, inbound=inbound):
         tools.append(DO_NOT_CALL_TOOL)
-    if brief.phone_menus and not inbound and not menus_handled:
+    if brief.phone_menus and not inbound:
         tools.append(PRESS_KEYS_TOOL)
     if hold:
         tools.append(WAIT_ON_HOLD_TOOL)
@@ -508,9 +524,22 @@ def owner_whisper(brief):
     first = (str(brief.on_behalf_of or '').split() or ['there'])[0]
     contact = ' '.join(str((brief.contact or {}).get('name') or '').split())
     where = contact or f'The number ending in {" ".join(str(brief.to)[-4:])}'
-    topic = _clip(str(brief.objective or '').strip().rstrip('.!?;:,'), 90)
-    return (f'Hi {first}, it is Smitline. {where} has a person on the line for your call: {topic}. '
-            'Press 1 to talk to them now.')
+    # Short: the person is waiting while this plays (it took about 30 seconds to join, 2026-12-22).
+    return f'Hi {first}, it is Smitline. {where} is on the line for you. Press 1 to talk to them now.'
+
+
+def owner_ask_cue(brief):
+    """Cue once a person is on the line of a connectOwner call: ask before the owner's phone rings."""
+    who = brief.on_behalf_of
+    return (f"A person is on the line. If you have not told them yet, say that you are {who}'s AI "
+            f'assistant and why you are calling. Then say that {who} would like to speak with them '
+            f'directly, and ask whether you may put {who} on the line now. Then wait for their answer.')
+
+
+def owner_not_wanted_cue(brief):
+    who = brief.on_behalf_of
+    return (f'They would rather not have {who} on the line now. Do not ask again. Carry on with the '
+            f'goal yourself as far as your brief lets you, or take a message for {who}.')
 
 
 def owner_ringing_cue(brief):

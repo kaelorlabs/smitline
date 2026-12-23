@@ -167,11 +167,15 @@ class FakeJudge:
         self.kinds = []
         self.asked = []
         self.earlier = []  # what was said before each
+        self.connects = []
+        self.also = {}
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
 
-    async def decide(self, earlier, latest):
+    async def decide(self, earlier, latest, also=()):
         self.asked.append(latest)
         self.earlier.append(list(earlier))
+        # Whether the owner may come on (connect_question): yes, unless a test scripts otherwise.
+        self.also = {q['name']: (self.connects.pop(0) if self.connects else ('yes', 0.95)) for q in also}
         answer = self.kinds.pop(0) if self.kinds else 'other'
         return answer if isinstance(answer, tuple) else (answer, 0.95)
 

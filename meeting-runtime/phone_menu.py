@@ -48,6 +48,9 @@ LISTEN_FIRST_QUIET = 2.5
 # A menu's question often comes in two pieces ("...Please say yes or", "no"), and each gets a step:
 # the same answer is not said again within this long.
 SAY_AGAIN_SECONDS = 4.0
+# The voice's backend may ask for keys too, as a backup for a menu that was missed: not within this
+# long of a key that was pressed, or the same key could land twice, the second in the next menu.
+BACKUP_PRESS_GAP = 6.0
 # How a menu's keys are written when not as digits. 0, * and # are not checked: 0 is worth a try on
 # any menu, and nobody guesses the others.
 KEY_WORDS = {'1': 'one un uno', '2': 'two deux dos', '3': 'three trois tres', '4': 'four quatre cuatro',
@@ -234,6 +237,7 @@ class MenuMixin:
         self.at_menu = False        # a menu is on the line: the voice is not heard
         self._opening_cut = False   # the voice was stopped to listen (_listen_first)
         self._menu_told_to_say = ('', 0.0)  # the last answer the voice was told to say, and when
+        self._pressed_at = 0.0      # when keys were last pressed
         self._listened_first = False
         self._menu_guides = {}      # model -> its guide
         self.menu_model = MENU_MODEL
@@ -311,7 +315,8 @@ class MenuMixin:
         cut, self._opening_cut = self._opening_cut, False
         self._forget_held()
         self.at_menu = False
-        if not person or self.live is None or self._hanging_up:
+        # A voice stopped in its opening opens again whoever it is: it believes it was heard.
+        if not (person or cut) or self.live is None or self._hanging_up:
             return
         if seconds > MENU_HELD_SECONDS or cut:
             from phone_prompts import after_menu_cue
@@ -469,10 +474,39 @@ class MenuMixin:
         output = await self._press(keys)
         if output['ok']:
             pressed = keys.replace(PAUSE, '')
+            self._pressed_at = time.monotonic()
             self._menu_entered = pressed if shown_keys(keys) != pressed else ''
         if output['ok'] and self.live is not None:
             from phone_prompts import menu_pressed_note
             await self.live.append('session.thinking.append', menu_pressed_note(output['pressed']))
+        return output
+
+    def _backup_refusal(self, keys):
+        """Why keys the voice's backend asks for are not pressed, or None when they may be. The voice
+        and the menu's guide can both answer one menu, and a model can make a key or a number up."""
+        pressed = keys.replace(PAUSE, '')
+        digits = ''.join(key for key in pressed if key.isdigit())
+        if self._menu_task is not None and not self._menu_task.done():
+            return 'The system is answering this menu already.'
+        if time.monotonic() - self._pressed_at < BACKUP_PRESS_GAP:
+            return 'A key was pressed a moment ago. Wait for what the line says next.'
+        said = ''.join(DIGITS.get(token, ' ') for token in re.findall(r'[^\W\d_]+|\d', self._other_recent.lower()))
+        if len(pressed) == 1:
+            return None if names_key(self._other_recent, pressed) else 'The line has not named that key.'
+        given = ' '.join([self.brief.objective or '', self._menu_background or '', *self._menu_notes])
+        known = ''.join(ch for ch in given if ch.isdigit())
+        if digits and (digits in known or digits in said.replace(' ', '')):
+            return None
+        return 'That number is not given for this call.'
+
+    async def _backup_press(self, keys):
+        """Keys the voice's backend asked for (press_keys): pressed when they pass _backup_refusal."""
+        refusal = self._backup_refusal(keys)
+        if refusal:
+            self.ctx.event('call.backup_keys_refused')
+            return {'ok': False, 'error': refusal}
+        self.ctx.event('call.backup_keys')
+        return await self._press_menu(keys)
 
     def _ask_for_menu(self, words):
         """The menu wants something the brief does not give: the agent is asked, for one thing at a

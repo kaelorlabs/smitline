@@ -1051,7 +1051,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         except ValueError as error:
             output = {'ok': False, 'error': str(error)}
         else:
-            output = await self._press(keys)
+            # A backup when Smitline works the menus itself, and checked first (phone_menu.py).
+            output = await (self._backup_press(keys) if self.works_menus() else self._press(keys))
         if self.live is not None:
             await self.live.submit_function_output(call['call_id'], tool_output(output))
 
