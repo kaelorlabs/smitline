@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.22 — 2026-12-23
 
 - **What the voice said shows up in the transcript when it has said it.** Its words became a line only when the other side spoke next, so an agent following a call live saw them seconds late. They are a line now once the voice has been quiet for a second and a half.
 - **A question that arrives in two pieces is answered once.** A voice bot's "...Please say yes or", "no" got the answer twice.
