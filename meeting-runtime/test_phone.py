@@ -14,12 +14,15 @@ from urllib.parse import parse_qsl
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
+from barge_in import frame_level_db
 from call_brief import CallBrief
 from call_hooks import DefaultCallHooks
 from call_service import CallError, CallService
 from call_store import CallStore
 from phone_gateway import create_gateway_app
-from phone_line import OutputPacer, PhoneLine, ProviderClock, UtteranceJoiner, inbound_brief
+from phone_line import (
+    SILENT_FRAME_DB, OutputPacer, PhoneLine, ProviderClock, UtteranceJoiner, inbound_brief,
+)
 from phone_prompts import (
     backend_instructions, delegation_config, discloses, goodbye_cue, machine_hint, mentions_ai,
     opening_cue, voice_instructions,
@@ -1243,7 +1246,7 @@ class PacingTests(unittest.IsolatedAsyncioTestCase):
         voice, quiet = bytes([0x2a]), bytes([0xff])  # mu-law: loud, and silence
         pacer = OutputPacer(send, clock=lambda: now[0], sleep=sleep, cushion=0, target=0.3, most=1.2)
         runner = asyncio.create_task(pacer.run())
-        # A short pause below the target: its silent frame is sent again until 0.3 s is buffered.
+        # A short pause below the target: silence is added to it until 0.3 s is buffered.
         pacer.offer(base64.b64encode(voice * 160 + quiet * 160).decode())
         await until(lambda: pacer.play_until - now[0] >= 0.3)
         media = [m for m in sent if m['event'] == 'media']
@@ -1259,6 +1262,35 @@ class PacingTests(unittest.IsolatedAsyncioTestCase):
                   and base64.b64decode(m['media']['payload'])[:1] == voice]
         self.assertEqual(len(voiced) * 20, 2000)  # all of the speech
         runner.cancel()
+
+    async def test_a_quiet_frame_is_never_repeated_to_lengthen_a_pause(self):
+        # A breath or the end of a word is quiet, not silent: the same 20 ms sent up to 15 times in a
+        # row was a short buzz in the voice's pauses (heard on calls, 2026-12-23).
+        now = [0.0]
+
+        async def sleep(seconds):
+            now[0] += seconds
+        sent = []
+
+        async def send(message):
+            if message['event'] == 'media':
+                sent.append(base64.b64decode(message['media']['payload']))
+        voice, silence = b'\x2a' * 160, b'\xff' * 160
+        breath = [bytes([0xf0 + n, 0x70 + n]) * 80 for n in range(4)]  # quiet, each its own sound
+        self.assertTrue(all(-100 < frame_level_db(frame) < SILENT_FRAME_DB for frame in breath))
+        for name, offered in (('nothing in reserve', breath[:1]), ('after speech', [voice] + breath),
+                              ('between words', [voice, *breath[:2], voice, *breath[2:], voice])):
+            with self.subTest(name):
+                sent.clear()
+                now[0] += 5  # all of it has played
+                pacer = OutputPacer(send, clock=lambda: now[0], sleep=sleep, cushion=0, target=0.3)
+                runner = asyncio.create_task(pacer.run())
+                pacer.offer(base64.b64encode(b''.join(offered)).decode())
+                await until(lambda: not pacer.queue and not pacer._next and len(sent) >= len(offered))
+                runner.cancel()
+                self.assertEqual([frame for frame in sent if frame != silence], offered)
+                self.assertGreaterEqual(pacer.play_until - now[0], 0.3 - 1e-9)  # and the reserve is there
+                self.assertEqual(pacer.stretch['addedMs'], 20 * sent.count(silence))
 
     async def test_marks_go_out_only_in_silence_or_when_audio_stops(self):
         sent = []

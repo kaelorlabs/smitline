@@ -59,9 +59,10 @@ OUTPUT_LEAD_SECONDS = 0.6
 OUTPUT_CUSHION_SECONDS = 0.12
 # GPT-Live streams its speech, silence included, at about real time: 0.97x of SignalWire's
 # clock on a traced call, with seconds as slow as 0.7x. So the provider's buffer is kept near
-# this target by sending silent frames twice while it is below it (a pause grows by 20 ms),
+# this target by sending silence after a silent frame while it is below it (the pause grows),
 # and silent frames are dropped once this much is waiting, so the delay cannot grow. Only
-# pauses change length; speech is never cut.
+# pauses change length; speech is never cut. A silent frame is quiet, not empty (a breath, the
+# end of a word), so it is never what a pause grows by: sent again every 20 ms, it is a buzz.
 OUTPUT_TARGET_SECONDS = 0.3
 OUTPUT_MAX_SECONDS = 1.2
 # Quieter than this, a 20 ms frame of the assistant's audio is a pause.
@@ -224,7 +225,7 @@ class OutputPacer:
     Audio goes out in whole 20 ms frames, so what the provider has buffered never exceeds the
     lead plus one frame, whatever size GPT-Live's deltas are; a delta's odd tail waits for the
     next one, or is padded with silence when speech stops. The provider's buffer is kept near
-    OUTPUT_TARGET_SECONDS by stretching and trimming pauses (see there). A recorded call showed
+    OUTPUT_TARGET_SECONDS by lengthening and trimming pauses (see there). A recorded call showed
     SignalWire playing a 20 ms silent slot for every mark, so a mark goes out only after a
     silent frame, at most once a second, or once audio stops arriving. When GPT-Live stops
     talking because the other person interrupted it, flush() drops what is still unheard.
@@ -232,6 +233,7 @@ class OutputPacer:
 
     FRAME_BYTES = 160  # 20 ms of 8 kHz mu-law
     SILENCE = b'\xff'  # mu-law zero
+    SILENT_FRAME = base64.b64encode(SILENCE * FRAME_BYTES).decode('ascii')  # as it is queued
     # How long a delta's odd tail waits for the next delta before it is padded and sent.
     TAIL_WAIT = 0.06
     # A late frame this far past the end of playback left the listener a gap; a longer quiet
@@ -441,10 +443,10 @@ class OutputPacer:
             self._continuous = True
             self._mark_owed = True
             if silent and self.play_until - now < self.target:
-                # Below the target: this pause plays 20 ms longer, and the reserve grows.
-                self.queue.appendleft((payload, last))
-                self.queued_bytes += size
-                self.stretch['addedMs'] += int(seconds * 1000)
+                # Below the target: 20 ms of silence next, so this pause and the reserve grow.
+                self.queue.appendleft((self.SILENT_FRAME, last))
+                self.queued_bytes += self.FRAME_BYTES
+                self.stretch['addedMs'] += int(self.FRAME_BYTES / self.bytes_per_second * 1000)
             elif (silent and not self.queue and not self._tail
                   and (self._last_mark is None or now - self._last_mark >= self.MARK_EVERY)):
                 await self._send_mark()

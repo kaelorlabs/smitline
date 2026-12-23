@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **No more buzz in the voice's pauses.** When little of the voice's audio was waiting at the phone provider, a pause was made longer by sending its last 20 ms again, up to 15 times in a row. A breath or the end of a word repeated like that is a short whirring sound. Pauses are now made longer with silence.
+
 ## 0.3.22 — 2026-12-23
 
 - **What the voice said shows up in the transcript when it has said it.** Its words became a line only when the other side spoke next, so an agent following a call live saw them seconds late. They are a line now once the voice has been quiet for a second and a half.
