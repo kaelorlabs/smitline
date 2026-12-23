@@ -98,7 +98,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn('You cannot press keys yourself', text)
         self.assertIn('only your backend can', text)
         self.assertIn('Say nothing to a menu: do not greet it', text)
-        self.assertIn('Never key in a card number, a PIN, or a password', text)
+        self.assertIn('Never key in a PIN, a password or a card security code', text)
         self.assertIn('still will not let you through after you have tried its options', text)
         backend = backend_instructions(on)
         self.assertIn('call press_keys when the voice assistant asks you', backend)

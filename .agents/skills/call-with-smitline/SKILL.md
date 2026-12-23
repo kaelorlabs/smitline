@@ -36,7 +36,7 @@ Phone calls and meetings work the same way. To join a Zoom, Teams, or Google Mee
 
 Before a demo or a call that matters, run `check_call_brief` on the brief: for a phone call it also tests that the phone provider can reach this computer, so a network that blocks it shows up before anyone is waiting. Its `warnings` do not stop the call but may keep it from working, such as a Google Meet link without `dialIn`: fix them when you can.
 
-If something important is unknown, ask the user before calling. Never guess prices, dates, or commitments. Never put card numbers, passwords, or one-time codes in a brief.
+If something important is unknown, ask the user before calling. Never guess prices, dates, or commitments. Never put passwords, PINs, card security codes, or one-time codes in a brief. A card number goes in only when the user gives it for this call and the line needs it to let the call through.
 
 Every phone call also gets the user's profile: who they are, the people they know, how they like to come across, and standing boundaries. Read it with `get_profile`. When the user tells you about someone ("Alex is my close friend"), save it with `update_profile` so later calls know them too. When the user wants a different voice, `list_voices` lists them and `update_profile` with `voices` changes the default for phone calls, meetings, or both; a brief's `voice` is for one call. A call keeps its voice until it ends, so when someone on a call asks for another voice, it can only apply from the next call: offer to change the default, and do it once the user agrees.
 

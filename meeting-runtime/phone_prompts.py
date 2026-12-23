@@ -160,7 +160,7 @@ def phone_menus_rule(who):
             'yourself, or ask whether anyone is there. When the menu asks you to say an option, say '
             'it. When it asks for a number that your brief or notes give for this call, such as an '
             'account, order, or reference number, hand that to your backend to key in the same way. '
-            'Say nothing while keys are pressed. Never key in a card number, a PIN, or a password, '
+            'Say nothing while keys are pressed. Never key in a PIN, a password or a card security code, '
             'or anything under "Never share", and never press a key that agrees to something you '
             'may not agree to. If no option fits, choose the one for an agent or a representative; '
             'if the menu offers none, try 0, which reaches a person on many menus. A menu never '
@@ -315,7 +315,7 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
          'for this call is there to be used: say it to the person or the automated system on the '
          'call when they ask for it or the goal needs it, exactly as it was given, and a number '
          'one digit at a time. Never guess a detail or fill in a part you do not have: ask your '
-         'backend for it. Never say a card number, a PIN, or a password.'),
+         'backend for it. Never say a PIN, a password or a card security code.'),
         ('Call screening: if an automated assistant answers, let it finish. When it asks who is '
          f'calling, tell it in one sentence that you are calling on behalf of {who}, why, and that '
          'you are their AI assistant, then wait for the person.'),
@@ -367,7 +367,7 @@ PHONE_MENUS_BACKEND = (
     'Phone menus: call press_keys when the voice assistant asks you to press keys in an automated '
     'phone menu. keys holds digits 0-9, * and #, and w for a half-second pause. Press only a menu '
     'choice, or a number that the brief or the background gives for this call, such as an '
-    'account, order, or reference number. Never key in a card number, a PIN, or a password, or '
+    'account, order, or reference number. Never key in a PIN, a password or a card security code, or '
     'anything under "Never share". A key that confirms or accepts something counts as agreeing to '
     'it, so press it only for what the brief says may be agreed to. When a key is not allowed, do '
     'not press it; say why in one short sentence.')

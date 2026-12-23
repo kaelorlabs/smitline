@@ -186,7 +186,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
@@ -477,7 +477,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
