@@ -27,8 +27,7 @@ TOKEN_PRICES = {
     'gpt-5.6-sol': (4.00, 0.40, 20.00),
     'gpt-5.6-terra': (2.00, 0.20, 12.00),
     'gpt-5.6-luna': (0.20, 0.02, 1.20),
-    # The Decisions API's prices for its only model (hold_judge.py): input only, no output charge.
-    'gpt-6-luna': (0.10, 0.01, 0.0),
+    'gpt-6-luna': (0.10, 0.01, 0.50),
     'gpt-5.5': (5.00, 0.50, 30.00),
 }
 WEB_SEARCH_PER_CALL = 0.01
@@ -160,9 +159,12 @@ def call_cost(record, environ=None):
     summary_model = usage.get('summaryModel') or environ.get('SMITLINE_SUMMARY_MODEL') \
         or DEFAULT_SUMMARY_MODEL
     items.append(_model_item('summary', usage.get('summaryTokens'), summary_model))
-    # Phone calls on hold: the check of what is talking on the line (hold_judge.py).
-    items.append(_model_item('hold_judge', usage.get('holdJudgeTokens'),
+    # Phone calls on hold: the check of what is talking on the line (hold_judge.py). The Decisions API
+    # charges for input only.
+    items.append(_model_item('hold_judge', dict(usage.get('holdJudgeTokens') or {}, output=0),
                              usage.get('holdJudgeModel') or 'gpt-6-luna'))
+    # Phone menus: the model that picks the keys (phone_menu.py).
+    items.append(_model_item('menu', usage.get('menuTokens'), usage.get('menuModel') or 'gpt-6-luna'))
     items = [item for item in items if item is not None]
     priced = [item['amount'] for item in items if item['amount'] is not None]
     phone = sum(item['amount'] for item in items if item['kind'] == 'phone' and item['amount'] is not None)

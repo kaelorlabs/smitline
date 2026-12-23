@@ -186,7 +186,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
@@ -196,7 +196,7 @@
           },
           "connectOwner": {
             "type": "boolean",
-            "description": "Phone only: once a person picks up after a hold, ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+            "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
           },
           "afterHours": {
             "type": "boolean",
@@ -477,7 +477,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
@@ -487,7 +487,7 @@
           },
           "connectOwner": {
             "type": "boolean",
-            "description": "Phone only: once a person picks up after a hold, ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+            "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
           },
           "afterHours": {
             "type": "boolean",

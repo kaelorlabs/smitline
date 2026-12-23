@@ -1,11 +1,15 @@
 """Phone menus: the voice presses keys ("press 2 for billing") on phone calls, unless the brief
 says phoneMenus: false."""
+import asyncio
 import base64
 import json
 import math
 import tempfile
+import time
 import unittest
+import unittest.mock
 
+import phone_menu
 from call_brief import CallBrief
 from call_recorder import ULAW
 from phone_keys import FREQUENCIES, key_audio, key_payload, menu_keys, shown_keys
@@ -94,7 +98,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn('You cannot press keys yourself', text)
         self.assertIn('only your backend can', text)
         self.assertIn('Say nothing to a menu: do not greet it', text)
-        self.assertIn('Never key in a card number, a PIN, or a password', text)
+        self.assertIn('Never key in a PIN, a password or a card security code', text)
         self.assertIn('still will not let you through after you have tried its options', text)
         backend = backend_instructions(on)
         self.assertIn('call press_keys when the voice assistant asks you', backend)
@@ -144,6 +148,9 @@ class RelayedKeyTests(unittest.IsolatedAsyncioTestCase):
         FakeLive.instances = []
         self.temp = tempfile.TemporaryDirectory()
         self.h = PhoneHarness(self.temp.name)
+        # The voice's own keys, as on a call Smitline does not work the menus of: no judge, so no
+        # check of what its backend asks for (phone_menu._backup_refusal).
+        self.h.env['SMITLINE_HOLD_JUDGE_MODEL'] = 'off'
 
     async def asyncTearDown(self):
         await self.h.service.shutdown()
@@ -266,6 +273,717 @@ class SipKeyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p for p in side.sent if p['type'] == 'transport.dtmf.send'],
                          [{'type': 'transport.dtmf.send', 'event': '3'},
                           {'type': 'transport.dtmf.send', 'event': '#'}])
+
+
+class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
+    """Smitline works the menu itself (phone_menu.py). On 2026-12-22 the voice told a real menu
+    "Got it, pressing 1 for English" four times over and never asked for the key."""
+
+    MENU = 'Thank you for calling. For English, press 1. Para español pulse dos.'
+
+    async def asyncSetUp(self):
+        FakeLive.instances = []
+        self.temp = tempfile.TemporaryDirectory()
+        self.h = PhoneHarness(self.temp.name)
+        self.h.twilio.flavor = 'signalwire'
+        self.h.guide.people = ('this is Dana.', 'How can I help?', 'Dana speaking.', 'how can I help?')
+        self.quiet = unittest.mock.patch.multiple('phone_hold', JUDGE_QUIET=0.02, PERSON_QUIET=0.01)
+        self.quiet.start()
+
+    async def asyncTearDown(self):
+        self.quiet.stop()
+        await self.h.service.shutdown()
+        self.temp.cleanup()
+
+    async def call(self, **overrides):
+        record, session = await self.h.dial(**overrides)
+        ws, live, task = await self.h.connect(record, session)
+        live.push({'type': 'session.started', 'session': {}})
+        return record, session, ws, live, task
+
+    def events(self, record, kind):
+        return [e['data'] for e in self.h.service.events(record['id']) if e['type'] == kind]
+
+    def hears(self, live, words, kind):
+        self.h.judge.kinds.append(kind)
+        live.push({'type': 'session.input_transcript.delta', 'delta': words})
+
+    def says(self, live, words, seconds=0.2):
+        live.push({'type': 'session.output_transcript.delta', 'delta': words})
+        live.push({'type': 'session.output_audio.delta',
+                   'delta': base64.b64encode(b'\x2a' * int(8000 * seconds)).decode()})
+
+    def played(self, ws):
+        return sum(1 for m in ws.sent if m['event'] == 'media'
+                   and frame_level_db(base64.b64decode(m['media']['payload'])) >= SILENT_FRAME_DB)
+
+    def keys(self, ws):
+        return [m['dtmf']['digit'] for m in ws.sent if m['event'] == 'dtmf']
+
+    def lines(self, session):
+        return [(e['speaker'], e['text']) for e in session.ctx.transcript]
+
+    async def end(self, ws, task):
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 5)
+
+    async def test_the_key_is_pressed_though_the_voice_only_says_so(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.says(live, 'Got it, pressing 1 for English.')
+        await until(lambda: self.events(record, 'call.keys_pressed'))
+        self.assertEqual(self.keys(ws), ['1'])
+        self.assertEqual(self.events(record, 'call.keys_pressed'), [{'keys': '1'}])
+        self.assertEqual(live.outputs, [])  # nobody asked for it
+        await until(lambda: any(kind == 'session.thinking.append' and 'Your system pressed 1' in said
+                                for kind, said in live.appends))  # and the voice knows
+        self.assertEqual(self.played(ws), 0)  # and the menu heard nothing
+        self.assertEqual(self.lines(session), [('other', self.MENU), ('note', 'Pressed 1.')])
+        await self.end(ws, task)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertEqual(done['usage']['menuTokens'], {'input': 900, 'cached': 0, 'output': 20})
+        self.assertEqual(done['usage']['backendSteps'][0]['tools'], ['menu_press'])
+
+    async def test_the_guide_knows_the_call_and_the_keys_already_pressed(self):
+        record, session, ws, live, task = await self.call(objective='Ask about the October bill')
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'press', 'keys': '2'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.events(record, 'call.keys_pressed'), 4)
+        await session.instruct('The account number is 4471.', silent=True)
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: self.keys(ws) == ['1', '2'], 4)
+        instructions, heard = self.h.guide.asked[1]
+        self.assertIn('Ask about the October bill', instructions)
+        self.assertLess(heard.index('Note: Pressed 1.'), heard.index('For billing, press 2.'))
+        self.assertIn('The account number is 4471.', heard)
+        await self.end(ws, task)
+
+    async def test_a_person_after_the_menu_hears_the_voices_answer_from_its_start(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.h.guide.people = ('Hello?',)
+        self.h.judge.kinds.append('person')
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'Hello?'})
+        self.says(live, "Hi, I'm calling on behalf of Robin.")
+        await until(lambda: not session.at_menu)
+        await until(lambda: self.played(ws) >= 10, 4)  # all 200 ms of it
+        self.assertIn(('agent', "Hi, I'm calling on behalf of Robin."),
+                      self.lines(session) + [('agent', session._agent_turn)])
+        self.assertEqual([c for k, c in live.appends if 'after the phone menu' in c], [])
+        await self.end(ws, task)
+
+    async def test_a_voice_bot_that_passes_for_a_person_is_still_answered_as_a_machine(self):
+        # A courier's bot, 2026-12-23: "What specifically can I help you with?" was a person to the
+        # judge, the voice chatted with it and read a number out, and the bot misheard it.
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'say', 'words': 'track a parcel'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.hears(live, 'What specifically can I help you with?', ('person', 0.84))
+        await until(lambda: any(c.endswith('nothing before or after it: track a parcel')
+                                for _k, c in live.appends), 4)
+        self.assertTrue(session._machine_on)
+        await self.end(ws, task)
+
+    async def test_the_voice_stops_when_the_line_talks_over_its_opening(self):
+        # A courier's greeting started while the voice opened; it talked through all of it (2026-12-23).
+        record, session, ws, live, task = await self.call()
+        self.says(live, "Hi, I'm calling on behalf of Robin.", seconds=4)
+        await until(lambda: self.played(ws) >= 2)
+        session._listen_first()
+        played = self.played(ws)
+        self.assertTrue(session.at_menu)
+        self.assertEqual(len(self.events(record, 'call.listening_first')), 1)
+        await until(lambda: any(m['event'] == 'clear' for m in ws.sent))
+        await asyncio.sleep(0.2)
+        self.assertLessEqual(self.played(ws), played + 1)  # the rest of the opening is not played
+        self.hears(live, self.MENU, 'menu')                # a machine: the menu is worked as ever
+        await until(lambda: session._machine_on and self.h.guide.asked)
+        session._listen_first()                            # once a call
+        self.assertEqual(len(self.events(record, 'call.listening_first')), 1)
+        await self.end(ws, task)
+
+    async def opens_again(self, judged):
+        with unittest.mock.patch('phone_menu.LISTEN_FIRST_QUIET', 0.1):
+            record, session, ws, live, task = await self.call()
+            self.says(live, "Hi, I'm calling on behalf of Robin.", seconds=4)
+            await until(lambda: self.played(ws) >= 2)
+            session._listen_first()
+            if judged:
+                self.hears(live, 'Hello? Who is this?', judged)
+            await until(lambda: any('open again' in c for _k, c in live.appends), 4)
+            self.assertFalse(session.at_menu)
+            await self.end(ws, task)
+
+    async def test_a_person_who_talked_over_the_opening_hears_it_again(self):
+        await self.opens_again(judged='person')
+
+    async def test_the_voice_opens_again_when_nobody_can_tell_what_talked(self):
+        await self.opens_again(judged=('other', 0.3))
+
+    async def test_the_voice_opens_again_when_nothing_was_written_down_to_judge(self):
+        await self.opens_again(judged=None)
+
+    async def test_a_question_in_two_pieces_is_answered_once(self):
+        # "...Please say yes or", "no": a carrier's bot heard "No." twice (2026-12-23).
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'say', 'words': 'No'}, {'action': 'say', 'words': 'no'},
+                              {'action': 'say', 'words': 'Yes'}]
+        self.hears(live, 'Does your number contain a letter? Please say yes or', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done(), 4)
+        self.hears(live, 'no.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done(), 4)
+        self.hears(live, 'Is that right? Please say yes or no.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 3 and session._menu_task.done(), 4)
+        said = [c.rsplit(': ', 1)[1] for _k, c in live.appends if 'nothing before or after it' in c]
+        self.assertEqual(said, ['No', 'Yes'])
+        await self.end(ws, task)
+
+    async def test_the_voices_words_are_a_line_once_it_has_finished(self):
+        with unittest.mock.patch('phone_line.AGENT_LINE_QUIET', 0.05):
+            record, session, ws, live, task = await self.call()
+            self.says(live, "Hi, I'm calling on behalf of Robin.")
+            await until(lambda: ('agent', "Hi, I'm calling on behalf of Robin.") in self.lines(session))
+            self.says(live, 'Is this a good time?')  # later words are a line of their own
+            await until(lambda: ('agent', 'Is this a good time?') in self.lines(session))
+            await self.end(ws, task)
+
+    async def test_a_speech_made_to_nobody_is_not_played_to_the_person(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.says(live, 'A long story.', seconds=9)
+        await until(lambda: session._menu_held_seconds > 8)
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: any('after the phone menu' in c for _k, c in live.appends))
+        self.assertEqual(self.played(ws), 0)
+        await self.end(ws, task)
+
+    async def test_a_key_worked_out_too_late_is_not_pressed(self):
+        record, session, ws, live, task = await self.call()
+        picked_up = asyncio.Event()
+
+        async def slow():
+            await picked_up.wait()
+            return {'action': 'press', 'keys': '1'}
+        self.h.guide.steps = [slow]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.h.guide.asked)
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: not session.at_menu)
+        picked_up.set()
+        await until(lambda: session._menu_task.done())
+        self.assertEqual(self.keys(ws), [])
+        await self.end(ws, task)
+
+    async def test_a_failed_step_is_tried_again_then_the_voice_is_heard(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [RuntimeError('503'), {'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.h.guide.steps = [RuntimeError('503'), {'action': 'press', 'keys': 'one'}]
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: not session.at_menu)
+        self.assertEqual(self.keys(ws), ['1'])
+        self.assertEqual(len(self.events(record, 'call.menu_step_failed')), 3)
+        await self.end(ws, task)
+
+    async def test_a_menu_that_takes_words_is_told_them(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'say', 'words': 'billing'}]
+        self.hears(live, 'In a few words, tell me why you are calling.', 'menu')
+        await until(lambda: any(c.endswith('nothing before or after it: billing') for _k, c in live.appends))
+        self.says(live, 'Billing.')
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def test_what_the_menu_wants_and_nobody_gave_is_asked_of_the_agent_once(self):
+        record, session, ws, live, task = await self.call(canDo='Answer questions')
+        ask = {'action': 'ask_agent', 'words': 'the account number'}
+        self.h.guide.steps = [ask, ask]
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done())
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done())
+        self.assertEqual([m['text'] for m in session.desk.messages],
+                         ['The phone menu asks for this: the account number'])
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        await session.instruct('It is 4471.', silent=True)  # entered, though the menu says no more
+        await until(lambda: self.keys(ws) == ['4', '4', '7', '1', '#'], 6)
+        self.assertIn('It is 4471.', self.h.guide.asked[2][1])
+        await self.end(ws, task)
+
+    async def test_the_agent_is_asked_even_when_the_guide_does_not_say_what_for(self):
+        # The fast model chose ask_agent with no words 3 times in 8 (2026-12-22): nobody was asked.
+        record, session, ws, live, task = await self.call(canDo='Answer questions')
+        self.h.guide.steps = [{'action': 'ask_agent', 'words': ''}]
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done())
+        self.h.guide.steps = [{'action': 'ask_agent', 'words': 'the number of the account'}]
+        self.hears(live, 'Enter your account number.', 'menu')  # it repeats itself: asked once
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done())
+        self.assertEqual([m['text'] for m in session.desk.messages],
+                         ['The phone menu asks for this: Enter your account number.'])
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        await session.instruct('It is 4471.', silent=True)
+        await until(lambda: self.keys(ws) == ['4', '4', '7', '1', '#'], 6)
+        await self.end(ws, task)
+
+    async def test_the_key_that_ends_a_number_can_be_named_after_it(self):
+        # The transcript shows a long entry only as how many keys it was; the guide is told which.
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '447-1982'}, {'action': 'press', 'keys': '#'},
+                              {'action': 'wait'}]
+        self.hears(live, 'Please enter your account number.', 'menu')
+        await until(lambda: len(self.events(record, 'call.keys_pressed')) == 1, 6)
+        self.assertNotIn('4471982', self.h.guide.asked[0][1])
+        self.hears(live, 'Then press the pound key.', 'menu')
+        await until(lambda: self.keys(ws) == [*'4471982#'], 4)
+        self.assertIn('The number pressed last: 4471982', self.h.guide.asked[1][1])
+        self.hears(live, 'One moment.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 3 and session._menu_task.done())
+        self.assertNotIn('4471982', self.h.guide.asked[2][1])  # a short choice is in the transcript
+        self.assertEqual([e['keys'] for e in self.events(record, 'call.keys_pressed')],
+                         ['7 keys', '#'])
+        self.assertNotIn('4471982', str(session.ctx.transcript) + str(live.appends)
+                         + str(self.h.service.events(record['id'])))
+        await self.end(ws, task)
+
+    def test_a_number_the_line_reads_back_is_compared_with_the_one_entered(self):
+        for words, said in (
+                ('You entered 4 4 7 1 9 8 2. If this is correct, press 1.', '4471982: the same'),
+                ('You entered 4 4 7 1 9 2 8. If this is correct, press 1.', '4471928: not the same'),
+                ('I have 447-1983. Press 1 for yes or 2 for no.', '4471983: not the same'),
+                ('Four four seven one nine eight two, is that right?', '4471982: the same'),
+                ('The account ending in 1982. Press 1.', '1982: the same'),
+                ('I got 9 9 4 4 7 1 9 8 2. Is that right?', '994471982: not the same')):
+            self.assertIn(f'The line now says the number {said}.',
+                          phone_menu.menu_input([], words, entered='4471982#'))
+        for words in ('Then press the pound key.', 'Press 1 for yes, 2 for no, 3 to go back.'):
+            self.assertNotIn('The line now says', phone_menu.menu_input([], words, entered='4471982#'))
+        self.assertNotIn('The line now says', phone_menu.menu_input([], 'Call 4 4 7 1 9 8 2.'))
+
+    async def test_a_sentence_in_two_pieces_is_judged_with_its_start(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        self.hears(live, 'Please enter your account number,', ('menu', 0.64))
+        await until(lambda: self.events(record, 'call.line_judged'))
+        self.assertFalse(session.at_menu)  # not sure enough alone
+        self.hears(live, ' followed by the pound key.', 'menu')
+        await until(lambda: self.keys(ws) == [*'4471#'], 6)
+        self.assertEqual((self.h.judge.earlier[-1], self.h.judge.asked[-1]),
+                         ([('other', 'Please enter your account number,')], 'followed by the pound key.'))
+        await self.end(ws, task)
+
+    async def test_after_a_menu_likely_a_menu_is_enough(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, 'For existing accounts, press 2. Or stay on the line.', ('menu', 0.56))
+        await until(lambda: self.events(record, 'call.line_judged'))
+        self.assertEqual((session.at_menu, session._menu_task), (False, None))
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'press', 'keys': '2'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.events(record, 'call.keys_pressed'), 4)
+        self.hears(live, 'For existing accounts, press 2. Or stay on the line.', ('menu', 0.56))
+        await until(lambda: self.keys(ws) == ['1', '2'], 4)
+        await self.end(ws, task)
+
+    async def test_when_nobody_can_tell_who_talks_the_voice_is_heard(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu and session._menu_task.done())
+        self.h.judge.kinds.append((None, 0.0))
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'Mm-hm, yes?'})
+        self.says(live, "Hi, I'm calling on behalf of Robin.")
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def test_a_menu_that_never_ends_ends_the_call(self):
+        with unittest.mock.patch('phone_menu.MENU_MAX_STEPS', 2):
+            record, session, ws, live, task = await self.call()
+            self.h.guide.steps = [{'action': 'wait'}] + [{'action': 'press', 'keys': '1'}] * 3
+            for asked in range(1, 5):  # waiting is not a step
+                self.hears(live, self.MENU, 'menu')
+                await until(lambda: len(self.h.guide.asked) == asked and session._menu_task.done(), 4)
+            await asyncio.wait_for(task, 5)
+        self.assertEqual(self.events(record, 'call.menu_gave_up'), [{'steps': 2}])
+
+    async def test_a_hold_queue_after_the_menu_goes_on_hold(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.hears(live, 'All of our representatives are busy.', 'hold')
+        await until(lambda: self.events(record, 'call.on_hold') and not session.at_menu)
+        await self.end(ws, task)
+
+    async def voice_presses(self):
+        _record, _session, ws, live, task = await self.call()
+        await self.end(ws, task)
+        tools = [tool['name'] for tool in live.config['delegation']['responses']['tools']]
+        self.assertIn('press_keys', tools)  # the voice's own way, or a backup that is checked
+        backup = 'Call press_keys only when' in live.config['delegation']['responses']['instructions']
+        self.assertEqual(backup, 'Your system gets you past them' in live.config['instructions'])
+        return not backup
+
+    async def backup(self, keys, heard='For billing, press 2.', kind=('other', 0.2), **brief):
+        """What the voice's backend is told when it asks for keys on a call Smitline works itself."""
+        record, session, ws, live, task = await self.call(**brief)
+        self.hears(live, heard, kind)  # nobody could tell that it was a menu
+        await until(lambda: self.events(record, 'call.line_judged'))
+        live.push(press(keys))
+        await until(lambda: live.outputs)
+        output = json.loads(live.outputs[-1][1])
+        pressed = self.keys(ws)
+        await self.end(ws, task)
+        return output, pressed
+
+    async def test_the_voices_backend_can_press_a_key_the_line_named(self):
+        output, pressed = await self.backup('2')
+        self.assertEqual((output['ok'], pressed), (True, ['2']))
+
+    async def test_the_voices_backend_cannot_press_a_key_the_line_did_not_name(self):
+        output, pressed = await self.backup('5')
+        self.assertEqual((output, pressed), ({'ok': False, 'error': 'The line has not named that key.'}, []))
+
+    async def test_the_voices_backend_can_enter_a_number_the_brief_gives_and_no_other(self):
+        facts = {'context': {'facts': ['Account number: 447-1982']}}
+        output, pressed = await self.backup('4471982#', 'Enter your account number.', **facts)
+        self.assertEqual((output['ok'], ''.join(pressed)), (True, '4471982#'))
+
+    async def test_the_voices_backend_cannot_enter_a_number_nobody_gave(self):
+        facts = {'context': {'facts': ['Account number: 447-1982']}}
+        output, pressed = await self.backup('9990001#', 'Enter your account number.', **facts)
+        self.assertEqual((output['error'], pressed), ('That number is not given for this call.', []))
+
+    async def test_a_key_is_not_pressed_twice_for_one_menu(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        live.push(press('1'))
+        await until(lambda: live.outputs)
+        self.assertFalse(json.loads(live.outputs[-1][1])['ok'])
+        self.assertEqual(self.keys(ws), ['1'])
+        await self.end(ws, task)
+
+    async def test_a_hold_after_the_menu_with_no_listener_leaves_the_voice_heard(self):
+        self.h.line.hold_listener_factory = lambda environ: None
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.hears(live, 'All of our representatives are busy.', 'hold')
+        await until(lambda: self.events(record, 'call.on_hold'))
+        self.says(live, "Hi, I'm calling on behalf of Robin.")  # to the person who picked up
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def rung(self, between=(), **overrides):
+        """Why the owner's phone rang when a person answered after the menu, and `between`."""
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(**overrides)
+        rung = []
+
+        async def ring(why):
+            rung.append(why)
+        session.ring_owner = ring
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        for words, kind in between + (('Hi, this is Dana.', 'person'), ('How can I help?', 'person')):
+            judged = len(self.events(record, 'call.line_judged'))
+            self.hears(live, words, kind)
+            await until(lambda: len(self.events(record, 'call.line_judged')) > judged)
+        await until(lambda: not session.at_menu)
+        await asyncio.sleep(0.05)
+        await self.end(ws, task)
+        return rung
+
+    async def asked_for_the_owner(self, *answers, said='Well, what is it about?'):
+        """Why the owner's phone rang after a person was asked and answered as scripted."""
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(connectOwner=True)
+        rung = []
+
+        async def ring(why):
+            rung.append(why)
+        session.ring_owner = ring
+        self.hears(live, 'Hi, this is Dana speaking.', 'person')
+        await until(lambda: any('may put Robin on the line' in c for _k, c in live.appends))
+        self.assertEqual(self.events(record, 'call.owner_asked_for'), [{}])
+        self.assertEqual(rung, [])  # never before they agree
+        for answer in answers:
+            judged = len(self.events(record, 'call.line_judged'))
+            self.h.judge.connects.append(answer)
+            self.hears(live, said, 'person')
+            await until(lambda: len(self.events(record, 'call.line_judged')) > judged)
+            await asyncio.sleep(0.05)
+        appends = [c for _k, c in live.appends]
+        await self.end(ws, task)
+        return rung, appends, record
+
+    async def test_the_owners_phone_rings_only_after_the_person_agrees(self):
+        rung, _appends, record = await self.asked_for_the_owner(('unclear', 0.9), ('yes', 0.6), ('yes', 0.95))
+        self.assertEqual(rung, ['pickup'])
+        self.assertEqual(self.events(record, 'call.owner_agreed_to'), [{}])
+
+    async def test_a_single_word_agrees(self):
+        rung, _appends, _record = await self.asked_for_the_owner(('yes', 0.95), said='Sure.')
+        self.assertEqual(rung, ['pickup'])
+
+    async def test_a_person_who_would_rather_not_is_not_asked_again(self):
+        rung, appends, record = await self.asked_for_the_owner(('no', 0.9), ('yes', 0.95))
+        self.assertEqual(rung, [])
+        self.assertEqual(len([c for c in appends if 'Do not ask again' in c]), 1)
+        self.assertEqual(self.events(record, 'call.owner_not_wanted'), [{}])
+
+    async def test_a_person_straight_after_the_menu_rings_the_owner(self):
+        self.assertEqual(await self.rung(connectOwner=True), ['pickup'])
+
+    async def test_a_voice_bot_between_the_menu_and_the_person_changes_nothing(self):
+        # A bank's line on 2026-12-22: menus, a voice bot, announcements, then a person.
+        self.assertEqual(await self.rung(between=(
+            ('I am your virtual assistant. Why are you calling?', ('person', 0.43)),
+            ('This call may be recorded.', 'other')), connectOwner=True), ['pickup'])
+
+    async def test_announcements_after_the_menu_are_not_answered_or_hung_up_on(self):
+        # On a real call (2026-12-22) the voice thanked a bank's announcements and hung up on them,
+        # with the call still waiting for an agent.
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(connectOwner=True)
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        await session._leave_menu()  # a word was said to a voice bot
+        self.hears(live, 'For tips on safe shopping, visit our website.', 'other')
+        await until(lambda: session.at_menu)
+        said = self.played(ws)
+        self.says(live, 'Thanks so much, take care. Goodbye!')
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.played(ws), said)
+        self.assertFalse(session._hanging_up)
+        await session._leave_menu()
+        session._agent_latest = 'Goodbye!'
+        session._watch_goodbye()
+        self.assertIsNone(session._goodbye_watch)
+        await self.end(ws, task)
+
+    async def test_a_voicemail_after_the_menu_gets_the_voice_and_rings_nobody(self):
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(connectOwner=True)
+        rung = []
+
+        async def ring(why):
+            rung.append(why)
+        session.ring_owner = ring
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'voicemail'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.hears(live, 'Dana is away today, so say what you need now.', 'other')
+        await until(lambda: not session.at_menu and len(self.h.guide.asked) == 2, 4)
+        await asyncio.sleep(0.1)
+        self.assertEqual((rung, session._machine_on), ([], False))
+        await self.end(ws, task)
+
+    def test_the_voice_knows_who_to_ignore_and_when_the_owner_joins(self):
+        told = voice_instructions(parsed(connectOwner=True), menus_handled=True)
+        self.assertIn('voice bot', told)
+        self.assertIn('Never say goodbye to one', told)
+        self.assertIn('Connecting', told)
+        self.assertNotIn('Connecting', voice_instructions(parsed(), menus_handled=True))
+
+    async def test_a_voice_bot_that_gets_someone_is_not_the_someone(self):
+        # "Okay, let me get someone to help you" was judged a person on a real call (2026-12-22).
+        self.assertEqual(await self.rung(between=(
+            ('Okay, let me get someone to help you', 'person'),
+            ('This call may be recorded.', 'other')), connectOwner=True), ['pickup'])
+
+    async def test_a_menus_options_that_come_in_pieces_are_read_together(self):
+        record, session, ws, live, task = await self.call()
+        for piece in ('For all other inquiries, press', '4'):
+            asked = len(self.h.guide.asked)
+            self.hears(live, piece, 'menu')
+            await until(lambda: len(self.h.guide.asked) > asked and session._menu_task.done(), 4)
+        self.assertTrue(self.h.guide.asked[-1][1].endswith('For all other inquiries, press 4'))
+        await self.end(ws, task)
+
+    async def test_each_person_reached_rings_once(self):
+        self.assertEqual(await self.rung(between=(
+            ('Hello, Dana speaking.', 'person'), ('Yes, go ahead.', 'person'),
+            ('For billing, press 2.', 'menu')),
+            connectOwner=True), ['pickup', 'pickup'])
+
+    async def test_a_menu_is_not_kept_waiting_once_the_line_has_gone_quiet(self):
+        record, session, ws, live, task = await self.call()
+
+        async def waited(loud_ago, person=False):
+            started = session._words_at = time.monotonic()
+            session._line_loud_at, session._person_on = started - loud_ago, person
+            await session._until_quiet()
+            return time.monotonic() - started
+        with unittest.mock.patch('phone_hold.JUDGE_QUIET', 0.6):
+            self.assertLess(await waited(1.1), 0.4)              # the words came late: nearly at once
+            self.assertGreater(await waited(-0.6), 0.55)         # still talking: more words to come
+            self.assertGreater(await waited(1.1, True), 0.55)    # a person is not rushed
+        await self.end(ws, task)
+
+    async def test_a_recordings_opening_words_do_not_ring_the_owner(self):
+        # "Bienvenue à la Banque", cut off halfway, was judged a person on a real call (2026-12-22).
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(connectOwner=True)
+        rung = []
+
+        async def ring(why):
+            rung.append(why)
+        session.ring_owner = ring
+        with unittest.mock.patch('phone_hold.PERSON_QUIET', 0.3):
+            for words, kind in (('Bienvenue à la Banque', 'person'), ('For English, press 2.', 'menu')):
+                self.hears(live, words, kind)
+                await until(lambda: self.events(record, 'call.line_judged')[-1:] and
+                            self.events(record, 'call.line_judged')[-1]['kind'] == kind)
+            await asyncio.sleep(0.8)
+            self.assertEqual(rung, [])
+            self.hears(live, 'Hi, this is Dana, how can I help?', 'person')
+            await until(lambda: self.events(record, 'call.owner_asked_for'))
+            self.assertEqual(rung, [])  # asked first
+            self.hears(live, 'Sure, put them on.', 'person')
+            await until(lambda: rung == ['pickup'])
+        await self.end(ws, task)
+
+    async def test_ringing_the_owner_never_restarts_the_address_the_call_runs_through(self):
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(connectOwner=True)
+        asked = []
+
+        async def replaced():
+            asked.append(1)
+            return 'https://another.example'
+        self.h.line._find_public_url = replaced
+        self.assertTrue(await session.ring_owner('pickup'))
+        self.assertEqual(asked, [])
+        self.assertTrue(self.h.twilio.created[-1]['status_callback'].startswith(session.public_base))
+        await self.end(ws, task)
+
+    async def test_the_reasoning_model_picks_the_key_when_the_fast_one_fails(self):
+        record, session, ws, live, task = await self.call()
+        used = []
+        session.line.menu_guide_factory = lambda key, model: used.append(model) or self.h.guide
+        self.h.guide.steps = [TimeoutError(), {'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.assertEqual(used, ['gpt-6-luna', session.backend_model])
+        self.assertEqual(session.menu_usage(), {})
+        self.assertEqual(session.backend_tokens['input'], 900)
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.menu_usage(), 4)
+        self.assertEqual(session.menu_usage(), {'menuModel': 'gpt-6-luna', 'menuTokens': {
+            'input': 900, 'cached': 0, 'output': 20}})
+        self.assertEqual([step.get('model') for step in session.backend_steps.steps], [None, 'gpt-6-luna'])
+        await self.end(ws, task)
+
+    async def test_a_key_the_menu_has_not_named_is_not_pressed(self):
+        async def step(line, model='m', **said):
+            async def post(_payload):
+                return {'output': [{'type': 'message', 'content': [
+                    {'type': 'output_text', 'text': json.dumps({'words': '', **said})}]}]}
+            guide = phone_menu.MenuGuide('key', model=model, post=post)
+            found, _tokens = await guide.step('', phone_menu.menu_input([], line))
+            return found['action']
+        fast = phone_menu.MENU_MODEL
+        for line, key in (('If this is correct, press 1.', '1'), ('For English, press two.', '2'),
+                          ('Pour le service en français, faites le trois.', '3'),
+                          ('Then press the pound key.', '#'), ('How can I help?', '0'),
+                          ('Enter your account number.', '4471982#')):
+            self.assertEqual(await step(line, fast, offer='', action='press', keys=key), 'press', line)
+        # The fast model guesses at half a sentence: the reasoning model is asked, and is believed
+        # when it copies what named the key.
+        for line in ('For service in English', 'Your order 4471982 is on its way. For help,'):
+            with self.assertRaises(phone_menu.NotNamed):
+                await step(line, fast, offer='For service in English', action='press', keys='3')
+        self.assertEqual(await step('For service in English', offer='', action='press', keys='1'), 'wait')
+        self.assertEqual(await step('Drücken Sie zwei.', offer='Drücken Sie zwei', action='press',
+                                    keys='2'), 'press')
+        with self.assertRaises(ValueError):  # nothing to say is no answer either
+            await step('For billing, say billing.', offer='say billing', action='say', keys='')
+
+    def test_the_fast_model_is_paid_for_at_its_own_price(self):
+        from call_costs import call_cost
+        cost = call_cost({'channel': 'meeting', 'usage': {
+            'menuTokens': {'input': 1_000_000, 'output': 1_000_000}, 'menuModel': 'gpt-6-luna',
+            'holdJudgeTokens': {'input': 1_000_000, 'output': 1_000_000}}})
+        amounts = {item['kind']: item['amount'] for item in cost['items']}
+        self.assertEqual((amounts['menu'], amounts['hold_judge']), (0.6, 0.1))
+
+    async def test_the_step_is_asked_for_while_the_judge_decides(self):
+        record, session, ws, live, task = await self.call()
+        decide, go = self.h.judge.decide, asyncio.Event()
+
+        async def slow(earlier, latest):
+            await go.wait()
+            return await decide(earlier, latest)
+        self.h.judge.decide = slow
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.h.guide.asked)
+        self.assertEqual((self.keys(ws), session.at_menu), ([], False))  # not before it is a menu
+        go.set()
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.assertEqual(len(self.h.guide.asked), 1)
+        await self.end(ws, task)
+
+    async def test_a_step_asked_for_ahead_is_not_taken_with_a_person(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: self.events(record, 'call.line_judged'))
+        self.hears(live, 'What can I do for you?', 'person')
+        await until(lambda: len(self.events(record, 'call.line_judged')) == 2)
+        self.assertEqual(self.keys(ws), [])
+        self.assertLessEqual(len(self.h.guide.asked), 1)  # and none with a person on
+        await self.end(ws, task)
+
+    async def test_without_connect_owner_nobody_is_rung_after_the_menu(self):
+        self.assertEqual(await self.rung(), [])
+
+    async def test_the_voice_has_no_key_tool(self):
+        self.assertFalse(await self.voice_presses())
+
+    async def test_with_the_judge_off_the_voices_backend_presses(self):
+        self.h.env['SMITLINE_HOLD_JUDGE_MODEL'] = 'off'
+        self.assertTrue(await self.voice_presses())
+
+    async def test_what_a_menu_says_during_a_step_gets_a_step_of_its_own(self):
+        record, session, ws, live, task = await self.call()
+        said_more = asyncio.Event()
+
+        async def slow():
+            await said_more.wait()
+            return {'action': 'wait'}
+        self.h.guide.steps = [slow, {'action': 'press', 'keys': '2'}]
+        self.hears(live, 'Our menu has changed.', 'menu')
+        await until(lambda: self.h.guide.asked)
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: session._menu_next)
+        said_more.set()
+        await until(lambda: self.keys(ws) == ['2'], 4)
+        await self.end(ws, task)
+
+    async def test_words_heard_while_the_judge_was_asked_are_not_lost(self):
+        record, session, ws, live, task = await self.call()
+        decide, asked = self.h.judge.decide, asyncio.Event()
+
+        async def slow(earlier, latest):
+            if not asked.is_set():
+                asked.set()
+                await asyncio.sleep(5)
+            return await decide(earlier, latest)
+        self.h.judge.decide = slow
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'For English,'})
+        await asyncio.wait_for(asked.wait(), 3)
+        live.push({'type': 'session.input_transcript.delta', 'delta': ' press 1.'})
+        await until(lambda: self.h.judge.asked)
+        self.assertEqual(self.h.judge.asked, ['For English, press 1.'])
+        await self.end(ws, task)
 
 
 if __name__ == '__main__':
