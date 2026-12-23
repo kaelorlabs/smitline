@@ -490,6 +490,29 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.played(ws) >= 10, 4)
         await self.end(ws, task)
 
+    async def rung(self, **overrides):
+        """Why the owner's phone rang when a person answered straight after the menu."""
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        record, session, ws, live, task = await self.call(**overrides)
+        rung = []
+
+        async def ring(why):
+            rung.append(why)
+        session.ring_owner = ring
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: not session.at_menu)
+        await asyncio.sleep(0.05)
+        await self.end(ws, task)
+        return rung
+
+    async def test_a_person_straight_after_the_menu_rings_the_owner(self):
+        self.assertEqual(await self.rung(connectOwner=True), ['pickup'])
+
+    async def test_without_connect_owner_nobody_is_rung_after_the_menu(self):
+        self.assertEqual(await self.rung(), [])
+
     async def test_the_voice_has_no_key_tool(self):
         self.assertFalse(await self.voice_presses())
 

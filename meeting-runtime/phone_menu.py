@@ -240,6 +240,7 @@ class MenuMixin:
             self._menu_asking = latest
         elif action == 'person':
             await self._leave_menu(person=True)
+            self._connect_owner_now()
         elif action == 'end' and self._menu_steps > 1:
             self._write_note('The phone menu could not take the call further; Smitline hung up.')
             self._start_hangup('hangup', disclose=False)

@@ -432,6 +432,8 @@ class HoldMixin:
             # Not a menu any more: the voice is heard again. By a person, or when nobody can tell,
             # from the first thing it said to them.
             await self._leave_menu(person=found in ('person', None))
+            if kind == 'person':
+                self._connect_owner_now()
 
     def _line_sound(self, loud, now):
         """Each 20 ms of the line while the call is not on hold: sound with no words for a while,
@@ -682,7 +684,13 @@ class HoldMixin:
         if by == 'person':
             self._write_note(f'Someone picked up after {waited(seconds)} on hold.')
         self._publish_hold()
-        if by == 'person' and self.brief.connect_owner and not self.calling_owner:
+        if by == 'person':
+            self._connect_owner_now()
+
+    def _connect_owner_now(self):
+        """A person picked up, after a hold or straight after a menu: with connectOwner, the owner's
+        phone rings."""
+        if self.brief.connect_owner and not self.calling_owner:
             self._spawn(self.ring_owner('pickup'))
 
     async def _hold_timeout(self):

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Smitline presses phone menu keys itself.** Only the voice decided when to hand a key to its backend, and on a real call it said "pressing 1 for English" to a menu that came back four times without a key ever being pressed. Now the menu is recognized from its words, the voice is not heard while it talks, and the reasoning model picks each step from the brief and what the menu said. The transcript says "Pressed 1." only when the key was really sent. See [phone menus](docs/phone.md#phone-menus).
+- **`connectOwner` rings you when a person answers straight after a phone menu**, not only after a hold.
 - **Words said while Smitline worked out who was talking are no longer lost.** Someone who talked on in that moment had their first words left out of the next check for a hold or a menu.
 
 ## 0.3.21 — 2026-12-21
