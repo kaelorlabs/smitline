@@ -209,11 +209,33 @@ def menu_say_cue(words):
             f'it: {words}')
 
 
-def after_menu_cue(brief, *, cut=False):
-    """Cue when a person picks up after a menu and has heard nothing the voice said; `cut`: when the
-    voice was stopped in its opening because the line started talking."""
-    opening = (f'that you are calling on behalf of {brief.on_behalf_of}, why, and that you are their AI '
-               'assistant.')
+def whole_hello(brief, *, name=None, recording=False, calling_owner=False):
+    """What the hello has in it (opening_cue), for a voice that has to say it again."""
+    if calling_owner:
+        told = [f'a short hello by first name{f" ({name})" if name else ""}', 'why you are calling']
+    else:
+        told = [f'that you are calling on behalf of {brief.on_behalf_of}', 'why',
+                'that you are their AI assistant']
+    if recording:
+        told.append('that the call is recorded')
+    return ', '.join(told[:-1]) + f'{"," if len(told) > 2 else ""} and {told[-1]}.'
+
+
+def talked_over_note(brief, **hello):
+    """Told to the voice the moment the line talks over its hello, which stops being heard. Left to
+    itself it carries on in the middle of the sentence, or leaves parts out of the next hello; told
+    only to stop, it sometimes said nothing more."""
+    return ('Stop speaking immediately: they started talking over your hello and have not heard any of '
+            'it. Never finish that sentence. Listen, and once a person has finished talking, say your '
+            f'whole hello again from its first word: {whole_hello(brief, **hello)} If a call screener '
+            'asks who is calling, answer it. Say nothing to a menu, or while a recorded greeting is '
+            'still playing.')
+
+
+def after_menu_cue(brief, *, cut=False, **hello):
+    """Cue when a person picks up after a menu and has heard nothing the voice said; `cut`: when its
+    hello was talked over and it has not said a new one (talked_over_note)."""
+    opening = whole_hello(brief, **hello)
     if cut:
         return ('They started talking while you were opening, so they did not hear it. Once they have '
                 f'finished, answer them and open again: {opening}')
@@ -499,6 +521,14 @@ def machine_hint(brief):
 
 HANGUP_YIELDED = ('The other person spoke after you said goodbye. Listen and answer them. End the '
                   'call again only when the conversation is really over.')
+
+
+def ai_reminder(brief):
+    """Sent when a person cut in before the agent had said that it is an AI."""
+    who = brief.on_behalf_of
+    return (f"They have not heard yet that you are {who}'s AI assistant. Say so in passing at the start "
+            f'of what you say next, for example: "I\'m {who}\'s AI assistant." Then answer them. Do not '
+            'mention this note.')
 
 
 def disclosure_reminder(brief):

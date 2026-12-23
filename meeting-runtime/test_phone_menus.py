@@ -986,5 +986,455 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.end(ws, task)
 
 
+class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
+    """The line talks over the voice's hello (phone_menu.py, _listen_first). On simulated calls
+    (2026-12-23) a person then heard the end of the old hello from the middle of a sentence, waited up
+    to 6 seconds for it, and once never heard what the call was about."""
+
+    OLD, NEW, NEWER = 0x2a, 0x2b, 0x2c  # each hello's sound, to tell what was heard of which
+    HELLO = "Hi, I'm calling on behalf of Robin about a table. I'm Robin's AI assistant."
+
+    asyncSetUp, asyncTearDown = WorkedMenuTests.asyncSetUp, WorkedMenuTests.asyncTearDown
+    call, events, hears = WorkedMenuTests.call, WorkedMenuTests.events, WorkedMenuTests.hears
+    keys, lines, end = WorkedMenuTests.keys, WorkedMenuTests.lines, WorkedMenuTests.end
+
+    def talks(self, ws, seconds):
+        from test_barge_in import SPEECH
+        self.frames(ws, SPEECH, seconds)
+
+    def stops(self, ws, seconds=0.5):
+        from test_barge_in import QUIET
+        self.frames(ws, QUIET, seconds)
+
+    def frames(self, ws, frame, seconds):
+        for _ in range(int(seconds * 50)):
+            ws.push({'event': 'media', 'media': {'track': 'inbound',
+                                                 'payload': base64.b64encode(frame).decode()}})
+
+    def says(self, live, sound, words='', seconds=0.2, start_ms=None):
+        if words:
+            live.push({'type': 'session.output_transcript.delta', 'delta': words, 'start_ms': start_ms})
+        live.push({'type': 'session.output_audio.delta',
+                   'delta': base64.b64encode(bytes([sound]) * int(8000 * seconds)).decode()})
+
+    def heard(self, ws, sound):
+        """Seconds of this hello that went out on the line."""
+        return 0.02 * sum(1 for m in ws.sent if m['event'] == 'media'
+                          and base64.b64decode(m['media']['payload'])[0] == sound)
+
+    def told(self, live):
+        return [c for k, c in live.appends if k == 'session.instructions.append' and 'talking over your hello' in c]
+
+    def asked(self, live):
+        return [c for k, c in live.appends if 'open again' in c]
+
+    async def talked_over(self, talk=0.6, words="Hi, I'm calling on behalf of", **overrides):
+        """A call whose hello was just talked over; the voice has been told, and goes on for a moment."""
+        record, session, ws, live, task = await self.call(**overrides)
+        self.stops(ws)
+        self.says(live, self.OLD, words, seconds=1.0)
+        await until(lambda: self.heard(ws, self.OLD) > 0.1)
+        self.talks(ws, talk)
+        await until(lambda: self.events(record, 'call.listening_first'))
+        await until(lambda: self.told(live))
+        live.push({'type': 'session.instructions.appended'})
+        self.says(live, self.OLD, ' Robin about')
+        return record, session, ws, live, task
+
+    async def new_hello(self, live, sound=NEW, pause=0.55):
+        await asyncio.sleep(pause)
+        self.says(live, sound, self.HELLO, seconds=0.4)
+
+    async def test_a_person_hears_one_whole_hello_from_its_first_word(self):
+        record, session, ws, live, task = await self.talked_over()
+        await asyncio.sleep(0.05)
+        before = self.heard(ws, self.OLD)
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await self.new_hello(live)
+        await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)     # all of the new one
+        self.assertEqual(self.heard(ws, self.OLD), before)              # and no more of the old one
+        self.assertLess(before, 1.0)
+        await asyncio.sleep(0.1)
+        self.assertEqual((len(self.told(live)), self.asked(live)), (1, []))  # asked for once
+        self.assertFalse(session._cut_in)                               # a whole hello, so no more to add
+        self.assertIn('that you are calling on behalf of Robin, why,', self.told(live)[0])
+        self.assertIn('that you are their AI assistant', self.told(live)[0])
+        self.assertFalse(session.at_menu)
+        await self.end(ws, task)
+        said = [text for speaker, text in self.lines(session) if speaker == 'agent']
+        self.assertEqual(said[-1], self.HELLO)
+        self.assertNotIn('Robin about', ' '.join(said[:-1]))            # what nobody heard was not said
+
+    async def test_the_new_hello_waits_for_what_is_talking_to_be_known(self):
+        # The voice may begin before the judge has answered: it is kept, and played from its start.
+        quiet = unittest.mock.patch('phone_menu.HELLO_QUIET', 9)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        record, session, ws, live, task = await self.talked_over()
+        judged = asyncio.Event()
+
+        async def decide(earlier, latest, also=()):
+            await judged.wait()
+            return 'person', 0.95
+        self.h.judge.decide = decide
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await self.new_hello(live)
+        await until(lambda: session._menu_held_seconds > 0.3)
+        self.assertEqual(self.heard(ws, self.NEW), 0)
+        judged.set()
+        await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)
+        await self.end(ws, task)
+
+    async def test_a_slow_judge_does_not_keep_them_waiting(self):
+        async def decide(earlier, latest, also=()):
+            await asyncio.sleep(30)
+        record, session, ws, live, task = await self.talked_over()
+        self.h.judge.decide = decide
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await self.new_hello(live)
+        await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6, 1.5)
+        await self.end(ws, task)
+
+    async def test_a_voice_that_says_nothing_in_a_greetings_pause_is_not_hurried(self):
+        # It hears that a recording is talking, whatever its first words were judged to be.
+        record, session, ws, live, task = await self.talked_over(talk=1.5)
+        self.stops(ws)
+        self.hears(live, 'Thank you for calling Bella Napoli.', 'person')
+        await until(lambda: session._person_there)
+        await asyncio.sleep(1.2)
+        self.assertEqual((session.at_menu, self.asked(live)), (True, []))
+        await self.end(ws, task)
+
+    async def test_a_new_hello_that_starts_over_a_greeting_is_stopped(self):
+        with unittest.mock.patch('phone_menu.LISTEN_FIRST_QUIET', 0.8):
+            record, session, ws, live, task = await self.talked_over(talk=1.5)
+            self.stops(ws)
+            await until(lambda: self.asked(live), 2)         # nothing for a while: it is asked to open
+            self.talks(ws, 0.6)                              # and the greeting goes on
+            await asyncio.sleep(0.5)
+            self.says(live, self.NEW, 'Hi,', seconds=0.4)
+            await until(lambda: self.heard(ws, self.NEW) > 0)
+            self.talks(ws, 0.1)
+            await until(lambda: len(self.events(record, 'call.listening_first')) == 2)
+            self.assertTrue(session.at_menu)
+            await self.end(ws, task)
+
+    async def test_one_word_is_a_hello(self):
+        # "Hello?" was too short to be judged, so the person waited for the line to be quiet for 2.5 s.
+        record, session, ws, live, task = await self.talked_over()
+        self.stops(ws)
+        self.hears(live, 'Hello?', 'person')
+        await self.new_hello(live)
+        await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6, 0.6)
+        self.assertEqual(self.h.judge.asked, ['Hello?'])
+        await self.end(ws, task)
+
+    async def test_words_that_are_never_written_down(self):
+        with unittest.mock.patch('phone_menu.HELLO_QUIET', 0.9):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            await self.new_hello(live)                   # the voice heard them finish
+            await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6, 1.5)
+            self.assertEqual((self.h.judge.asked, self.asked(live)), ([], []))
+            await self.end(ws, task)
+
+    async def test_words_that_come_late_from_a_menu_stop_the_voice_again(self):
+        with unittest.mock.patch('phone_menu.HELLO_QUIET', 0.6):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            await self.new_hello(live)
+            await until(lambda: self.heard(ws, self.NEW) > 0)
+            self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+            self.hears(live, WorkedMenuTests.MENU, 'menu')
+            await until(lambda: self.keys(ws) == ['1'], 4)
+            await self.end(ws, task)
+
+    async def test_a_recorded_greeting_with_a_pause_is_not_talked_to(self):
+        # "Thank you for calling Bella Napoli." passes for a person; the options come after a pause.
+        record, session, ws, live, task = await self.talked_over(talk=1.5)
+        self.stops(ws)
+        self.hears(live, 'Thank you for calling Bella Napoli.', 'person')
+        await until(lambda: session._person_there)
+        self.talks(ws, 1.0)                              # it goes on
+        await until(lambda: not session._person_there)
+        self.assertFalse(session._person_on)
+        await self.new_hello(live)                       # were the voice to begin now, nobody hears it
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.stops(ws)
+        self.hears(live, 'For reservations, press 1.', 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.assertEqual(self.heard(ws, self.NEW), 0)
+        self.assertEqual(self.asked(live), [])
+        await self.end(ws, task)
+
+    async def test_a_hello_begun_in_a_greetings_pause_is_dropped_when_it_goes_on(self):
+        record, session, ws, live, task = await self.talked_over(talk=1.5)
+        self.stops(ws)
+        await self.new_hello(live)
+        await until(lambda: session._menu_held_seconds > 0)
+        self.talks(ws, 0.6)
+        await until(lambda: len(self.told(live)) == 2)   # and the voice is told so
+        self.assertEqual((session._menu_held, self.heard(ws, self.NEW)), ([], 0))
+        live.push({'type': 'session.instructions.appended'})
+        self.stops(ws)
+        self.hears(live, 'Maria speaking.', 'person')
+        await self.new_hello(live, self.NEWER)
+        await until(lambda: self.heard(ws, self.NEWER) >= 0.4 - 1e-6)
+        self.assertEqual(self.heard(ws, self.NEW), 0)
+        await self.end(ws, task)
+
+    async def test_a_menu_over_the_hello_hears_nothing_of_it(self):
+        record, session, ws, live, task = await self.talked_over(talk=2.0)
+        before = self.heard(ws, self.OLD)
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.stops(ws)
+        self.hears(live, WorkedMenuTests.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        await self.new_hello(live)
+        await asyncio.sleep(0.2)
+        self.assertEqual((self.heard(ws, self.NEW), self.heard(ws, self.OLD)), (0, before))
+        self.assertTrue(session._machine_on)
+        await self.end(ws, task)
+
+    async def test_a_person_who_talks_again_as_the_new_hello_starts_gets_another(self):
+        record, session, ws, live, task = await self.talked_over()
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await self.new_hello(live)
+        await until(lambda: self.heard(ws, self.NEW) > 0.1)
+        self.says(live, self.NEW, seconds=1.0)
+        self.talks(ws, 0.6)
+        await until(lambda: len(self.events(record, 'call.listening_first')) == 2)
+        self.assertFalse(session.disclosed.is_set())     # it was in the hello they talked over
+        live.push({'type': 'session.instructions.appended'})
+        await asyncio.sleep(0.05)
+        new = self.heard(ws, self.NEW)
+        self.stops(ws)
+        self.hears(live, 'Yes? Who is this?', 'person')
+        await self.new_hello(live, self.NEWER)
+        await until(lambda: self.heard(ws, self.NEWER) >= 0.4 - 1e-6)
+        self.assertEqual(self.heard(ws, self.NEW), new)
+        self.assertTrue(session.disclosed.is_set())
+        await self.end(ws, task)
+
+    async def test_later_in_the_new_hello_stopping_is_the_voice_models_to_decide(self):
+        with unittest.mock.patch('phone_menu.HELLO_START', 0.0):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            await self.new_hello(live)
+            await until(lambda: self.heard(ws, self.NEW) > 0.1)
+            self.says(live, self.NEW, seconds=1.0)
+            self.talks(ws, 0.6)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(self.events(record, 'call.listening_first')), 1)
+            await self.end(ws, task)
+
+    async def test_noise_stops_the_hello_a_few_times_at_most(self):
+        with unittest.mock.patch.multiple('phone_menu', HELLO_QUIET=0.3, NOTE_TAKEN=0.2):
+            record, session, ws, live, task = await self.talked_over()
+            for _ in range(4):
+                self.stops(ws)
+                seen = self.heard(ws, self.NEW)
+                await self.new_hello(live)
+                await until(lambda: self.heard(ws, self.NEW) > seen)
+                self.says(live, self.NEW, seconds=0.5)
+                self.talks(ws, 0.6)
+                await asyncio.sleep(0.1)
+            self.assertEqual(len(self.events(record, 'call.listening_first')), phone_menu.LISTEN_FIRST_TIMES)
+            await self.end(ws, task)
+
+    async def test_a_voice_that_says_no_new_hello_is_asked_for_one(self):
+        with unittest.mock.patch.multiple('phone_menu', LISTEN_FIRST_QUIET=0.9, HELLO_LATE=1.0):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            await until(lambda: self.asked(live), 1.5)
+            self.assertFalse(session.at_menu)
+            await self.new_hello(live)
+            await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)
+            await asyncio.sleep(1.5)
+            self.assertEqual(len(self.asked(live)), 1)
+            await self.end(ws, task)
+
+    async def test_a_new_hello_that_does_not_say_who_is_calling_is_asked_for_again(self):
+        with unittest.mock.patch('phone_menu.HELLO_LATE', 1.2):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            await asyncio.sleep(0.55)
+            self.says(live, self.NEW, 'Hello?')
+            await until(lambda: self.heard(ws, self.NEW) > 0)
+            self.assertEqual(self.asked(live), [])
+            await until(lambda: self.asked(live), 2.5)
+            await self.end(ws, task)
+
+    async def test_a_whole_new_hello_is_not_asked_for_again_over_a_misspelled_name(self):
+        with unittest.mock.patch('phone_menu.HELLO_LATE', 1.2):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            self.HELLO = self.HELLO.replace('Robin', 'Robyn')
+            await self.new_hello(live)
+            await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)
+            await asyncio.sleep(2.0)
+            self.assertEqual(self.asked(live), [])
+            await self.end(ws, task)
+
+    async def test_a_hold_after_the_voice_was_stopped_says_nothing_to_it(self):
+        record, session, ws, live, task = await self.talked_over(talk=1.5)
+        self.stops(ws)
+        self.hears(live, 'Please hold for the next available agent.', 'hold')
+        await until(lambda: session.holdbook.on_hold)
+        await asyncio.sleep(0.3)
+        self.assertEqual((session.at_menu, session._opening_cut, self.asked(live)), (False, False, []))
+        self.assertEqual(session._opened_again_at, 0.0)
+        await self.end(ws, task)
+
+    async def test_what_was_talked_over_does_not_count_as_said(self):
+        # They hang up before the new hello: the AI part of the old one was not heard whole.
+        record, session, ws, live, task = await self.talked_over(words=self.HELLO)
+        self.assertFalse(session.disclosed.is_set())
+        self.assertTrue(session._owes_disclosure())
+        self.stops(ws)
+        await self.new_hello(live)                       # nor does one that was never played
+        await until(lambda: session._menu_held_seconds > 0)
+        self.assertFalse(session.disclosed.is_set())
+        await self.end(ws, task)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertIs(done['result']['disclosureVerified'], False)
+
+    async def test_the_transcript_keeps_only_the_words_that_were_played(self):
+        record, session, ws, live, task = await self.call()
+        self.stops(ws)
+        for n, word in enumerate(('Hi,', " I'm", ' calling', ' on', ' behalf', ' of', ' Robin')):
+            self.says(live, self.OLD, word, seconds=0.2, start_ms=1000 + 200 * n)
+        await until(lambda: self.heard(ws, self.OLD) > 0.5)
+        await asyncio.sleep(0.3)
+        self.talks(ws, 0.6)
+        await until(lambda: self.events(record, 'call.listening_first'))
+        said = self.lines(session)[-1][1]
+        self.assertTrue(said.startswith('Hi,'), said)
+        self.assertNotIn('Robin', said)
+        await self.end(ws, task)
+
+    async def test_at_a_voicemail_the_voice_leaves_its_message(self):
+        record, session, ws, live, task = await self.talked_over(talk=2.0)
+        self.stops(ws)
+        self.hears(live, 'Please leave a message after the tone.', 'other')
+        await until(lambda: session.voicemail_heard and not session.at_menu)
+        await until(lambda: len(self.asked(live)) == 1)
+        await self.new_hello(live)
+        await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)
+        await self.end(ws, task)
+
+    async def test_the_hello_on_a_call_to_the_owners_own_phone_is_asked_for_as_it_was(self):
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550142'
+        record, session, ws, live, task = await self.talked_over(words='Hey Robin,')
+        self.assertIn('a short hello by first name (Robin) and why you are calling.', self.told(live)[0])
+        self.assertNotIn('on behalf of', self.told(live)[0])
+        self.assertTrue(session.disclosed.is_set())      # nothing to disclose to them
+        await self.end(ws, task)
+
+    # Cutting in further into the hello ---------------------------------------------------------
+
+    CUT = "Hi, I'm calling on behalf of Robin about a table for this Friday."
+
+    async def cut_in_on(self, hello=CUT, words='Sorry, who is this?', talk=0.6, **overrides):
+        """A person answers, the voice says HELLO, and they talk for `talk` seconds over it."""
+        record, session, ws, live, task = await self.call(**overrides)
+        self.stops(ws)
+        self.hears(live, 'Bella Napoli, hello?', 'person')
+        await until(lambda: self.h.judge.asked)
+        self.says(live, self.OLD, hello, seconds=1.5)
+        await until(lambda: self.heard(ws, self.OLD) > 0.1)
+        self.talks(ws, talk)
+        self.stops(ws)
+        await until(lambda: not session.detector.speaking and session.detector.last_speech_ms)
+        self.says(live, self.OLD, seconds=0.5)
+        self.hears(live, words, 'person')
+        await until(lambda: words in session._other_turn)
+        await asyncio.sleep(0.05)
+        return record, session, ws, live, task
+
+    def ai_notes(self, live):
+        return [c for _, c in live.appends if "not heard yet that you are Robin's AI assistant" in c]
+
+    async def test_who_cuts_in_before_the_ai_part_hears_it_next(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        self.assertEqual(self.events(record, 'call.listening_first'), [])  # they had said hello before
+        self.assertEqual(len(self.ai_notes(live)), 1)
+        await until(lambda: self.events(record, 'call.interrupted'))   # the voice stops for them
+        self.hears(live, 'Hello?', 'person')                           # the same interruption goes on
+        await until(lambda: 'Hello?' in session._other_turn)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.ai_notes(live)), 1)
+        self.says(live, self.NEW, ' For two people.')
+        self.hears(live, 'And what time?', 'person')
+        await until(lambda: 'And what time?' in session._other_turn)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.ai_notes(live)), 1)     # not again: they did not cut in
+        self.says(live, self.NEW, " I'm Robin's AI assistant. At seven.")
+        await until(lambda: session.disclosed.is_set())
+        await self.end(ws, task)
+
+    async def test_who_cuts_in_again_before_it_was_said_has_it_said_later(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        for times in range(2, 6):
+            self.says(live, self.NEW, ' Oh, and', seconds=1.5)
+            await until(lambda: session.pacer.speech_pending())
+            self.talks(ws, 0.6)
+            self.stops(ws)
+            await until(lambda: session._cut_in and not session.detector.speaking)
+            self.says(live, self.NEW, seconds=0.3)
+            self.hears(live, 'And for how many?', 'person')
+            await until(lambda: 'And for how many?' in session._other_turn)
+            await asyncio.sleep(0.05)
+            self.assertEqual(len(self.ai_notes(live)), min(times, 3))
+            session._other_turn = ''
+        await self.end(ws, task)
+
+    async def test_a_murmur_is_not_cutting_in(self):
+        record, session, ws, live, task = await self.cut_in_on(words='Mm-hmm', talk=0.24)
+        self.assertEqual((session._cut_in, self.ai_notes(live)), (False, []))
+        await self.end(ws, task)
+
+    async def test_a_short_word_the_voice_stops_for_is_cutting_in(self):
+        record, session, ws, live, task = await self.cut_in_on(words='Who?', talk=0.24)
+        await until(lambda: self.events(record, 'call.interrupted'))
+        self.hears(live, 'Who is this?', 'person')
+        await until(lambda: len(self.ai_notes(live)) == 1)
+        await self.end(ws, task)
+
+    async def test_who_cuts_in_after_the_ai_part_has_heard_it(self):
+        record, session, ws, live, task = await self.cut_in_on(
+            "Hi, I'm calling for Robyn about a table for Friday. I'm an AI assistant.")  # Robin, misheard
+        self.assertGreater(session.detector.last_speech_ms, 300)
+        self.assertEqual(self.ai_notes(live), [])
+        await self.end(ws, task)
+
+    async def test_the_owner_on_their_own_phone_is_told_nothing(self):
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550142'
+        record, session, ws, live, task = await self.cut_in_on(
+            'Hey Robin, your table for this Friday at seven is booked.')
+        self.assertEqual((session._cut_in, self.ai_notes(live)), (True, []))
+        await self.end(ws, task)
+
+    async def test_a_machine_is_not_told_that_the_voice_is_an_ai(self):
+        record, session, ws, live, task = await self.cut_in_on()
+        for flag in ('voicemail_heard', 'at_menu', '_machine_on', '_hanging_up'):
+            session._cut_in, session._reminders, was = True, 0, getattr(session, flag)
+            setattr(session, flag, True)
+            session._remind_opening()
+            setattr(session, flag, was)
+            self.assertEqual(session._reminders, 0, flag)
+        session._remind_opening()                          # and a person is
+        self.assertEqual(session._reminders, 1)
+        await self.end(ws, task)
+
+
 if __name__ == '__main__':
     unittest.main()

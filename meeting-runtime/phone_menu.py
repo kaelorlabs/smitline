@@ -13,6 +13,7 @@ the voice's backend still has press_keys. See docs/phone.md#phone-menus.
 """
 import asyncio
 import json
+import math
 import re
 import time
 from datetime import datetime, timezone
@@ -45,6 +46,23 @@ MENU_HELD_SECONDS = 8.0
 LISTEN_FIRST_MS = 400
 # With nothing judged, the voice opens again once the line has been quiet this long.
 LISTEN_FIRST_QUIET = 2.5
+# The voice hears the line too. Told that its hello was talked over, it says a new one about a second
+# after a person stops, and stays quiet in the pauses of a recorded greeting (2026-12-23). So once it
+# has begun one, the line needs to be quiet for only this long, whether or not it has been judged.
+HELLO_QUIET = 1.2
+# A new hello that did not say who is calling, or never came, is asked for after this much quiet. The
+# voice takes over a second to begin when asked: sooner, and it could say its hello twice.
+HELLO_LATE = 2.5
+# What it says is still the old hello until the note has reached it (NOTE_TAKEN at the latest) and it
+# has paused for this long. The old one ended 0.7 s or more before the new one began.
+HELLO_PAUSE = 0.5
+NOTE_TAKEN = 1.5
+# Whoever talks again this soon into the new hello gets another one, up to LISTEN_FIRST_TIMES in all;
+# later, stopping for them is the voice model's to decide.
+HELLO_START = 2.0
+LISTEN_FIRST_TIMES = 3
+# A new hello of this many words is a whole one, even when who is calling was written down wrong.
+HELLO_WORDS = 12
 # A menu's question often comes in two pieces ("...Please say yes or", "no"), and each gets a step:
 # the same answer is not said again within this long.
 SAY_AGAIN_SECONDS = 4.0
@@ -236,6 +254,17 @@ class MenuMixin:
     def _init_menu(self):
         self.at_menu = False        # a menu is on the line: the voice is not heard
         self._opening_cut = False   # the voice was stopped to listen (_listen_first)
+        self._cuts = 0              # how often
+        self._cut_at = 0.0
+        self._told_at = None        # the voice has the note that its hello was talked over
+        self._old_hello = False     # it is still saying that hello: nobody hears the rest
+        self._old_hello_at = 0.0    # when it last did
+        self._new_words = []        # its words since then: of the new hello, once that begins
+        self._new_hello_at = math.inf  # when the new one began
+        self._person_there = 0.0    # when a person was judged to be there, while it is stopped
+        self._opened_again_at = 0.0
+        self._line_began = 0.0      # when the line last started talking, and stopped
+        self._line_quiet_at = 0.0
         self._menu_told_to_say = ('', 0.0)  # the last answer the voice was told to say, and when
         self._pressed_at = 0.0      # when keys were last pressed
         self._listened_first = False
@@ -296,7 +325,7 @@ class MenuMixin:
             speech = _is_speech(event.get('delta') or '')
             if speech:
                 self._menu_held_seconds += len(event['delta']) * 3 // 4 / 8000
-            elif not self._menu_held:
+            elif not self._menu_held_seconds:
                 return  # silence before it said anything
         self._menu_held.append(event)
 
@@ -318,9 +347,15 @@ class MenuMixin:
         # A voice stopped in its opening opens again whoever it is: it believes it was heard.
         if not (person or cut) or self.live is None or self._hanging_up:
             return
-        if seconds > MENU_HELD_SECONDS or cut:
+        if cut:
+            if self.holdbook.on_hold:
+                return  # nobody is there to open to
+            if not self.voicemail_heard:
+                self._opened_again_at = time.monotonic()
+        if seconds > MENU_HELD_SECONDS or (cut and not seconds):
             from phone_prompts import after_menu_cue
-            await self.live.append('session.commentary.append', after_menu_cue(self.brief, cut=cut))
+            await self.live.append('session.commentary.append',
+                                   after_menu_cue(self.brief, cut=cut, **self._hello()))
             return
         for event in held:
             if event['type'] == 'session.output_audio.delta':
@@ -332,32 +367,126 @@ class MenuMixin:
 
     def _listen_first(self):
         """The line talks while the voice opens, and not a word of the line's has been written down
-        yet: the voice stops, and is not heard again until what is talking is known. Only then, and
-        once a call: after someone has spoken, whether to stop for them is the voice model's to
-        decide, so noise does not cut it off."""
-        if (self._listened_first or self.heard_other.is_set() or self.at_menu or self._person_on
-                or self._machine_heard
+        yet: the voice stops, and is not heard again until what is talking is known. Only then, or
+        when they talk again as the new hello starts: after someone has spoken, whether to stop for
+        them is the voice model's to decide, so noise does not cut it off."""
+        if self._opening_cut and self.at_menu:
+            self._talks_on()
+            return
+        first = not (self._listened_first or self.heard_other.is_set() or self._person_on
+                     or self._machine_heard)
+        since = min(self._new_hello_at, self._opened_again_at)  # noise from before does not count
+        begun = max(self._new_hello_at, self._opened_again_at)
+        again = (self._opened_again_at and self._cuts < LISTEN_FIRST_TIMES and self._line_began > since
+                 and time.monotonic() - begun < HELLO_START)
+        if (not (first or again) or self.at_menu
                 or not self.works_menus() or self.asleep or self.holdbook.on_hold or self.keying
                 or self._hanging_up or self.pacer is None or not self.pacer.speech_pending()):
             return
-        self._listened_first = self._opening_cut = self.at_menu = True
-        self._forget_held()
+        self._listened_first = self.at_menu = True
+        self._person_on = False
+        self._cuts += 1
+        self._take_back_hello()
         self.pacer.flush()
         self._spawn(self._twilio_send({'event': 'clear'}))
         self.ctx.event('call.listening_first')
+        self._drop_hello()
         self._spawn(self._listen_first_guard())
 
+    def _drop_hello(self):
+        """Nobody hears the rest of what the voice is saying. It cannot be stopped in the middle of a
+        sentence, and it does not know what was heard: it is told, and what it says after that is a
+        whole new hello, kept until it is due (_hello_due)."""
+        from phone_prompts import talked_over_note
+        self._forget_held()
+        self._opening_cut = self._old_hello = True
+        self._cut_at = self._old_hello_at = self._line_quiet_at = time.monotonic()
+        self._told_at, self._new_words, self._new_hello_at = None, [], math.inf
+        self._person_there = 0.0
+        self._opening_out = self._opening_ms = None
+        if self.live is not None:
+            self._spawn(self.live.append('session.instructions.append',
+                                         talked_over_note(self.brief, **self._hello())))
+
+    def _hello(self):
+        """What this call's hello has in it (phone_prompts.whole_hello)."""
+        return {'name': self.greet_name, 'recording': self.recording, 'calling_owner': self.calling_owner}
+
+    def _take_back_hello(self):
+        """The hello was talked over: it does not count as said, and the transcript keeps only the
+        words that had been played."""
+        if self.joiner.speaker == 'agent' and None not in (self._opening_out, self._opening_ms):
+            played = self._opening_out - self.pacer.unplayed_seconds()
+            self.joiner.drop_from(self._opening_ms + 1000 * played)
+        for speaker, said in self.joiner.flush():
+            self.ctx.add_transcript(speaker, said)
+        self._agent_said = self._agent_turn = self._agent_latest = ''
+        self._unanswered = 0
+        self._over_voice = self._cut_in = False  # a whole new hello follows
+        if not self.calling_owner:
+            self.disclosed.clear()
+            self.ctx.disclosure = None
+
+    def _in_old_hello(self, event):
+        """Whether the voice's audio is still the hello that was talked over. The new one begins after
+        a pause, once the voice has been told; its first words can come just before its sound."""
+        from phone_line import _is_speech
+        if not _is_speech(event.get('delta') or ''):
+            return True
+        now = time.monotonic()
+        told = self._told_at is not None or now - self._cut_at >= NOTE_TAKEN
+        words, self._new_words = self._new_words, []
+        if not told or now - self._old_hello_at < HELLO_PAUSE:
+            self._old_hello_at = now
+            return True
+        self._old_hello, self._new_hello_at = False, now
+        for word in words:
+            self._transcript(word)
+        return False
+
+    def _talks_on(self):
+        """The line talks while the voice is stopped: again, after it seemed to be done, or still. A
+        person who was there has not finished, or was a recording; a hello begun before is dropped."""
+        if self._person_there and self._line_began > self._person_there:
+            self._person_there = 0.0
+            self._person_on = False
+        if self._menu_held_seconds and (self._line_began > self._new_hello_at or (
+                not self._person_there and self._menu_held_seconds >= HELLO_START)):
+            self._drop_hello()
+
+    def _hello_due(self, now):
+        """Whether the voice may be heard again. It has begun its new hello, and a person is there or
+        the line has been quiet for a moment; or it has not, and the line has been quiet for longer:
+        a voice that says nothing may well be right that a recording has only paused."""
+        talking = self.detector.speaking
+        quiet = 0.0 if talking else now - self._line_quiet_at
+        if self._menu_held_seconds:
+            there = self._person_there and not (talking and self._line_began > self._new_hello_at)
+            return bool(there) or quiet >= HELLO_QUIET
+        judging = bool(self._unjudged) or (self._judge_timer is not None and not self._judge_timer.done())
+        return not judging and quiet >= LISTEN_FIRST_QUIET
+
     async def _listen_first_guard(self):
-        """The voice model may have written nothing down of what talked, so nothing is judged: once
-        the line has been quiet for a while, the voice opens again."""
+        """Lets the voice be heard again when its new hello is due, also when the voice model has
+        written nothing down of what talked, so nothing is judged. A hello that then does not say who
+        is calling (it only said "Hi?", or nothing) is asked for once more."""
+        cuts = self._cuts
         while self._opening_cut and self.at_menu and not self._hanging_up and not self.finished.is_set():
-            await asyncio.sleep(0.1)
-            judging = bool(self._unjudged) or (self._judge_timer is not None
-                                               and not self._judge_timer.done())
-            quiet = time.monotonic() - max(self._line_loud_at or 0.0, self._words_at or 0.0)
-            if (self._opening_cut and self.at_menu and not self._machine_on and not judging
-                    and quiet >= LISTEN_FIRST_QUIET):
+            await asyncio.sleep(0.05)
+            if self._opening_cut and self.at_menu and self._hello_due(time.monotonic()):
                 await self._leave_menu(person=True)
+        from phone_prompts import after_menu_cue, names
+        while (self._opened_again_at and self._cuts == cuts and self.live is not None
+               and not (self.calling_owner or self.at_menu or self.voicemail_heard or self._hanging_up
+                        or self.holdbook.on_hold or self.asleep or self.finished.is_set()
+                        or len(self._agent_said.split()) >= HELLO_WORDS
+                        or names(self._agent_said, self.brief.on_behalf_of))):
+            if (not self._agent_speaking() and not self._other_speaking() and time.monotonic() - max(
+                    self._opened_again_at, self._speech_out_at or 0.0, self._line_quiet_at) >= HELLO_LATE):
+                await self.live.append('session.commentary.append',
+                                       after_menu_cue(self.brief, cut=True, **self._hello()))
+                return
+            await asyncio.sleep(0.1)
 
     # The menu -------------------------------------------------------------------------------
 
@@ -365,7 +494,8 @@ class MenuMixin:
         """A menu or another machine is talking: the voice goes quiet and the next step is worked out
         (`ahead`: already asked for)."""
         self.at_menu = self._machine_on = self._machine_heard = True
-        self._person_on = self._opening_cut = False
+        self._person_on = self._opening_cut = self._old_hello = False
+        self._opened_again_at = 0.0
         self._forget_held()  # said to the menu
         self._menu_said = self._so_far(text)
         self._menu_next, self._menu_asking = (self._menu_said, ahead), None

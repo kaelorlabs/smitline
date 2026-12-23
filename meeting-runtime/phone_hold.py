@@ -400,8 +400,9 @@ class HoldMixin:
         text, self._unjudged = ' '.join(self._unjudged.split()), ''
         # One word is too little to tell a hold by, but after a menu "Hello?" is someone picking up.
         # after a menu "Hello?" is someone picking up, and "Sure." answers whether the owner may come on.
-        if (len(text.split()) < (1 if self._machine_on or self._connect == 'asked' else 2)
-                or self._hanging_up):
+        # With the voice stopped in its hello, one word is what most people say.
+        alone = self._machine_on or self._opening_cut or self._connect == 'asked'
+        if len(text.split()) < (1 if alone else 2) or self._hanging_up:
             return
         judge = self._hold_judge()
         if judge is None:
@@ -477,6 +478,12 @@ class HoldMixin:
         elif machine and self.works_menus() and not self.voicemail_heard:
             self._menu_heard(text, ahead)  # Smitline presses the keys itself (phone_menu.py)
             return
+        elif self.at_menu and self._opening_cut:
+            # The voice was stopped in its hello, and says a new one once it is due (phone_menu.py).
+            if kind == 'person':
+                if self.detector.speaking and self._line_began > self._cut_at:
+                    return  # they talk on, or a recording does: judged with what comes next
+                self._person_there = time.monotonic()
         elif self.at_menu:
             # Not a menu any more: the voice is heard again. By a person, or when nobody can tell,
             # from the first thing it said to them.
@@ -530,6 +537,7 @@ class HoldMixin:
             self._tell_listener('listen')
         self._frames.clear()
         self.asleep = True  # from here the line's audio is kept for the voice that wakes
+        self._old_hello = False  # a hello that was talked over ends with this voice (phone_menu.py)
         self.holdbook.voice_off()
         self._close_reason = reason
         # What was said so far becomes lines of its own: the next voice starts with them, and its
