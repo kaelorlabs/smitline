@@ -742,6 +742,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
             record, session = await self.h.dial()
             ws, live, task = await self.h.connect(record, session)
             live.push({'type': 'session.started', 'session': {}})
+            session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
             self.hear(ws, [QUIET] * 25)
             live.push(self.delta(self.SPEECH_OUT, 1.0))
             await until(lambda: session.pacer.unplayed_seconds() > 0.5)
@@ -794,6 +795,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         record, session = await self.h.dial()
         ws, live, task = await self.h.connect(record, session)
         live.push({'type': 'session.started', 'session': {}})
+        session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
         self.hear(ws, [QUIET] * 25)
         # 2.4 s of speech arrive at once, so most of it is still unheard when they cut in.
         live.push(self.delta(self.SPEECH_OUT, 2.4))
@@ -850,6 +852,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         record, session = await self.h.dial()
         ws, live, task = await self.h.connect(record, session)
         live.push({'type': 'session.started', 'session': {}})
+        session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
         self.hear(ws, [QUIET] * 25)
         live.push(self.delta(self.SPEECH_OUT, 2.4))
         live.push(self.delta(self.SILENCE_OUT, 0.2))

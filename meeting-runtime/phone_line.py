@@ -26,7 +26,7 @@ from call_hooks import CallRefused
 from call_hooks import LineNotReady as NotReady
 import ops_log
 from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
-from phone_menu import MenuMixin
+from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_prompts import (
@@ -924,6 +924,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self._line_sound(self.detector.level > MUSIC_LEVEL_DB, now)
         if change:
             self._note('vad_' + change)
+        if self.detector.speech_ms >= LISTEN_FIRST_MS:
+            self._listen_first()  # they talk over the opening (phone_menu.py)
         if change == 'end':
             self._hello_heard.set()
         if change == 'start' or (change is None and self.detector.speaking):

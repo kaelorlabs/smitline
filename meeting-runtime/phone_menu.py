@@ -39,6 +39,12 @@ MENU_MAX_STEPS = 25
 # What the voice said while it was not heard is played to a person who comes on, up to this much:
 # it is its answer to them. More than this was said to nobody, and it starts over instead.
 MENU_HELD_SECONDS = 8.0
+# The line talking this long while the voice opens, before anyone has answered, has the floor. The
+# voice model decides by itself whether to stop for someone (phone_line.py), and it talked through
+# a courier's whole greeting (2026-12-23) and wrote none of it down.
+LISTEN_FIRST_MS = 400
+# With nothing judged, the voice opens again once the line has been quiet this long.
+LISTEN_FIRST_QUIET = 2.5
 # How a menu's keys are written when not as digits. 0, * and # are not checked: 0 is worth a try on
 # any menu, and nobody guesses the others.
 KEY_WORDS = {'1': 'one un uno', '2': 'two deux dos', '3': 'three trois tres', '4': 'four quatre cuatro',
@@ -223,6 +229,8 @@ class MenuMixin:
 
     def _init_menu(self):
         self.at_menu = False        # a menu is on the line: the voice is not heard
+        self._opening_cut = False   # the voice was stopped to listen (_listen_first)
+        self._listened_first = False
         self._menu_guides = {}      # model -> its guide
         self.menu_model = MENU_MODEL
         self.menu_tokens = {}       # what the fast model used
@@ -296,13 +304,14 @@ class MenuMixin:
         if not self.at_menu:
             return
         held, seconds = self._menu_held, self._menu_held_seconds
+        cut, self._opening_cut = self._opening_cut, False
         self._forget_held()
         self.at_menu = False
         if not person or self.live is None or self._hanging_up:
             return
-        if seconds > MENU_HELD_SECONDS:
+        if seconds > MENU_HELD_SECONDS or cut:
             from phone_prompts import after_menu_cue
-            await self.live.append('session.commentary.append', after_menu_cue(self.brief))
+            await self.live.append('session.commentary.append', after_menu_cue(self.brief, cut=cut))
             return
         for event in held:
             if event['type'] == 'session.output_audio.delta':
@@ -310,13 +319,44 @@ class MenuMixin:
             else:
                 self._transcript(event)
 
+    # Listening first ------------------------------------------------------------------------
+
+    def _listen_first(self):
+        """The line talks while the voice opens, and not a word of the line's has been written down
+        yet: the voice stops, and is not heard again until what is talking is known. Only then, and
+        once a call: after someone has spoken, whether to stop for them is the voice model's to
+        decide, so noise does not cut it off."""
+        if (self._listened_first or self.heard_other.is_set() or self.at_menu or self._person_on
+                or self._machine_heard
+                or not self.works_menus() or self.asleep or self.holdbook.on_hold or self.keying
+                or self._hanging_up or self.pacer is None or not self.pacer.speech_pending()):
+            return
+        self._listened_first = self._opening_cut = self.at_menu = True
+        self._forget_held()
+        self.pacer.flush()
+        self._spawn(self._twilio_send({'event': 'clear'}))
+        self.ctx.event('call.listening_first')
+        self._spawn(self._listen_first_guard())
+
+    async def _listen_first_guard(self):
+        """The voice model may have written nothing down of what talked, so nothing is judged: once
+        the line has been quiet for a while, the voice opens again."""
+        while self._opening_cut and self.at_menu and not self._hanging_up and not self.finished.is_set():
+            await asyncio.sleep(0.1)
+            judging = bool(self._unjudged) or (self._judge_timer is not None
+                                               and not self._judge_timer.done())
+            quiet = time.monotonic() - max(self._line_loud_at or 0.0, self._words_at or 0.0)
+            if (self._opening_cut and self.at_menu and not self._machine_on and not judging
+                    and quiet >= LISTEN_FIRST_QUIET):
+                await self._leave_menu(person=True)
+
     # The menu -------------------------------------------------------------------------------
 
     def _menu_heard(self, text, ahead=None):
         """A menu or another machine is talking: the voice goes quiet and the next step is worked out
         (`ahead`: already asked for)."""
         self.at_menu = self._machine_on = self._machine_heard = True
-        self._person_on = False
+        self._person_on = self._opening_cut = False
         self._forget_held()  # said to the menu
         self._menu_said = self._so_far(text)
         self._menu_next, self._menu_asking = (self._menu_said, ahead), None

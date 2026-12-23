@@ -204,11 +204,16 @@ def menu_say_cue(words):
             f'it: {words}')
 
 
-def after_menu_cue(brief):
-    """Cue when a person picks up after a menu and has heard nothing the voice said."""
+def after_menu_cue(brief, *, cut=False):
+    """Cue when a person picks up after a menu and has heard nothing the voice said; `cut`: when the
+    voice was stopped in its opening because the line started talking."""
+    opening = (f'that you are calling on behalf of {brief.on_behalf_of}, why, and that you are their AI '
+               'assistant.')
+    if cut:
+        return ('They started talking while you were opening, so they did not hear it. Once they have '
+                f'finished, answer them and open again: {opening}')
     return ('A person is on the line now, after the phone menu. They have not heard anything you said '
-            f'before. Open with them now: that you are calling on behalf of {brief.on_behalf_of}, why, '
-            'and that you are their AI assistant.')
+            f'before. Open with them now: {opening}')
 
 
 def hold_rule():

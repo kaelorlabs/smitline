@@ -386,6 +386,42 @@ class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session._machine_on)
         await self.end(ws, task)
 
+    async def test_the_voice_stops_when_the_line_talks_over_its_opening(self):
+        # A courier's greeting started while the voice opened; it talked through all of it (2026-12-23).
+        record, session, ws, live, task = await self.call()
+        self.says(live, "Hi, I'm calling on behalf of Robin.", seconds=4)
+        await until(lambda: self.played(ws) >= 2)
+        session._listen_first()
+        played = self.played(ws)
+        self.assertTrue(session.at_menu)
+        self.assertEqual(len(self.events(record, 'call.listening_first')), 1)
+        await until(lambda: any(m['event'] == 'clear' for m in ws.sent))
+        await asyncio.sleep(0.2)
+        self.assertLessEqual(self.played(ws), played + 1)  # the rest of the opening is not played
+        self.hears(live, self.MENU, 'menu')                # a machine: the menu is worked as ever
+        await until(lambda: session._machine_on and self.h.guide.asked)
+        session._listen_first()                            # once a call
+        self.assertEqual(len(self.events(record, 'call.listening_first')), 1)
+        await self.end(ws, task)
+
+    async def opens_again(self, judged):
+        with unittest.mock.patch('phone_menu.LISTEN_FIRST_QUIET', 0.1):
+            record, session, ws, live, task = await self.call()
+            self.says(live, "Hi, I'm calling on behalf of Robin.", seconds=4)
+            await until(lambda: self.played(ws) >= 2)
+            session._listen_first()
+            if judged:
+                self.hears(live, 'Hello? Who is this?', 'person')
+            await until(lambda: any('open again' in c for _k, c in live.appends), 4)
+            self.assertFalse(session.at_menu)
+            await self.end(ws, task)
+
+    async def test_a_person_who_talked_over_the_opening_hears_it_again(self):
+        await self.opens_again(judged=True)
+
+    async def test_the_voice_opens_again_when_nothing_was_written_down_to_judge(self):
+        await self.opens_again(judged=False)
+
     async def test_a_speech_made_to_nobody_is_not_played_to_the_person(self):
         record, session, ws, live, task = await self.call()
         self.hears(live, self.MENU, 'menu')
