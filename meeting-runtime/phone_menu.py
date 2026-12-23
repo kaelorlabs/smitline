@@ -19,21 +19,35 @@ from datetime import datetime, timezone
 from phone_keys import menu_keys
 
 
+# A menu gives a caller a few seconds to press, then moves on without them: a bank's went on in French
+# when the key for English came 3.5 seconds after it was named (2026-12-22). So a small, fast model
+# picks the keys (the same ones as the call's reasoning model, in half the time), and when it fails or
+# stalls, the reasoning model is asked.
+MENU_MODEL = 'gpt-6-luna'
+MENU_FAST_TIMEOUT = 3.0
 MENU_TIMEOUT = 10.0
-MENU_TRIES = 2          # asks of the guide for one step, when the first fails
+# For the same reason, until a person answers a shorter pause than the judge's own is enough, and the
+# step is asked for along with the judge. The words come about a second after they were said, so the
+# line has often been quiet that long already: then only a moment is left for more words to come.
+MENU_QUIET = 0.5
+MENU_LAST_WORDS = 0.15
+MENU_SAID_CHARS = 1500  # of what the menu said since it was last answered
 MENU_LINES = 40         # transcript lines the guide sees
-# More steps than any menu takes: the call is going round in circles, and ends.
+# More keys and answers than any menu takes: the call is going round in circles, and ends.
 MENU_MAX_STEPS = 25
 # What the voice said while it was not heard is played to a person who comes on, up to this much:
 # it is its answer to them. More than this was said to nobody, and it starts over instead.
 MENU_HELD_SECONDS = 8.0
-ACTIONS = ('press', 'say', 'wait', 'ask_agent', 'person', 'end')
+ACTIONS = ('press', 'say', 'wait', 'ask_agent', 'person', 'voicemail', 'end')
 
 STEP_SCHEMA = {
     'type': 'object',
     'additionalProperties': False,
-    'required': ['action', 'keys', 'words'],
+    'required': ['offer', 'action', 'keys', 'words'],
     'properties': {
+        'offer': {'type': 'string', 'description': 'The words of the line that name the key or the '
+                                                   'answer for what you need, copied exactly, key '
+                                                   'included. Empty when it has not named one yet.'},
         'action': {'type': 'string', 'enum': list(ACTIONS)},
         'keys': {'type': 'string', 'description': 'For press: digits 0-9, * and #, in order; w is a '
                                                   'half-second pause. Else empty.'},
@@ -55,14 +69,20 @@ def menu_instructions(brief, *, background='', can_ask=False):
         'have mistakes or stop halfway. Choose the one next step that brings the call closer to '
         'someone, or something, that can meet its goal.',
         'press: the menu gave a key for the option that fits, or asks for a number that is given '
-        'below. '
-        'say: the menu takes only spoken answers; give the shortest answer it accepts. '
-        'wait: nothing is to be done now, because the menu is connecting the call, tells callers with '
-        'this need to stay on the line, or has not given its options yet. '
+        'below. A key that only repeats the menu or gives more time does not fit. '
+        'say: it takes spoken answers and named no key for this, as a voice bot does; give the shortest '
+        'answer that gets there ("representative" when a person is wanted), in the language it speaks. '
+        'wait: nothing is to be done now, because the line is connecting the call, plays announcements '
+        'to callers who wait, tells callers with '
+        'this need to stay on the line, or has not said yet which key or word is for what you need, as '
+        'when its sentence stops halfway, or it asks for something that is not given below (many menus '
+        'offer another way when nothing is entered). '
         + ('ask_agent: the menu asks for something about '
            f'{who} that is not given below; the answer comes later as a note from the agent. '
            if can_ask else '')
-        + 'person: a live person is talking, not a menu. '
+        + 'person: a live person has answered and is talking with the caller now. Not a menu, a voice bot '
+        'or a recording, even one that says it will connect the call or get someone. '
+        'voicemail: a voicemail greeting asks the caller to leave a message. '
         'end: the menu has made clear that this call cannot get any further.',
         f'When it offers languages, choose {language}. When no option fits, choose the one for an agent '
         'or a representative; when there is none, 0 reaches a person on many menus. When a menu comes '
@@ -91,18 +111,19 @@ def menu_input(transcript, latest, notes=()):
 
 
 class MenuGuide:
-    """Asks the call's reasoning model for the next step at a menu."""
+    """Asks a model for the next step at a menu."""
 
-    def __init__(self, api_key, *, model, post=None):
+    def __init__(self, api_key, *, model, timeout=MENU_TIMEOUT, post=None):
         self.api_key = api_key
         self.model = model
+        self.timeout = timeout
         self._post = post or self._aiohttp_post
 
     async def _aiohttp_post(self, payload):
         from aiohttp import ClientSession, ClientTimeout
         from call_result import RESPONSES_URL
         headers = {'Authorization': f'Bearer {self.api_key}', 'Content-Type': 'application/json'}
-        async with ClientSession(timeout=ClientTimeout(total=MENU_TIMEOUT)) as session:
+        async with ClientSession(timeout=ClientTimeout(total=self.timeout)) as session:
             async with session.post(RESPONSES_URL, json=payload, headers=headers) as response:
                 body = await response.json(content_type=None)
                 if response.status >= 400:
@@ -113,6 +134,8 @@ class MenuGuide:
         return {
             'model': self.model,
             'store': False,
+            # Thinking takes longer than a menu waits; the backup model answers as it is set up to.
+            **({'reasoning': {'effort': 'none'}} if self.model == MENU_MODEL else {}),
             'instructions': instructions,
             'input': heard,
             'text': {'format': {'type': 'json_schema', 'name': 'menu_step', 'strict': True,
@@ -132,7 +155,11 @@ class MenuGuide:
         step = json.loads(text)
         if not isinstance(step, dict) or step.get('action') not in ACTIONS:
             raise ValueError('not a menu step')
-        return {key: str(step.get(key) or '').strip() for key in ('action', 'keys', 'words')}, tokens
+        step = {key: str(step.get(key) or '').strip() for key in ('offer', 'action', 'keys', 'words')}
+        if (step['action'] == 'press' and not step['offer'] and len(step['keys']) == 1
+                and step['keys'] != '0'):
+            step['action'] = 'wait'  # a guess: the menu has not named that key (0 is worth a try)
+        return step, tokens
 
 
 class MenuMixin:
@@ -140,11 +167,18 @@ class MenuMixin:
 
     def _init_menu(self):
         self.at_menu = False        # a menu is on the line: the voice is not heard
-        self._menu_guide = None
+        self._menu_guides = {}      # model -> its guide
+        self.menu_model = MENU_MODEL
+        self.menu_tokens = {}       # what the fast model used
         self._menu_background = ''  # what the backend knows of the owner and this call (config)
         self._menu_task = None      # the step being worked out
-        self._menu_next = None      # what the menu said while that step was worked out
+        # Who is on the line, as far as is known: a machine since a menu was heard (its recordings and
+        # announcements too), until a person answers; a person, until a menu or a hold comes again.
+        self._machine_on = self._person_on = False
+        self._machine_heard = False  # whether one has been on this call at all
+        self._menu_next = None      # what the menu said while that step was worked out (and its step)
         self._menu_steps = 0
+        self._menu_said = ''        # what the menu has said since it was last answered
         self._menu_notes = []       # what the agent told the call, for the guide
         self._menu_asking = None    # what the menu said when the agent was asked for something
         self._menu_held = []        # what the voice said unheard: its events, in order
@@ -153,6 +187,32 @@ class MenuMixin:
     def works_menus(self):
         """Whether Smitline works this call's menus itself, rather than the voice's backend."""
         return bool(self.brief.phone_menus and self.can_hold() and self._hold_judge() is not None)
+
+    async def _until_quiet(self):
+        """Until what the line said can be judged: no new words for a while. Before a person has
+        answered, a shorter while when the line itself has gone quiet; while it still talks, more
+        words are coming, and half a greeting can pass for a person."""
+        from phone_hold import JUDGE_QUIET
+        early = self._waking is None and not self._person_on and self.works_menus()
+        while True:
+            now = time.monotonic()
+            left = self._words_at + JUDGE_QUIET - now
+            if left <= 0 or (early and self._line_loud_at and now - self._line_loud_at >= MENU_QUIET
+                             and now - self._words_at >= MENU_LAST_WORDS):
+                return
+            await asyncio.sleep(min(left, 0.05))
+
+    def _step_ahead(self, text):
+        """The step for what may be a menu, asked for while the judge still decides; or None."""
+        busy = self._menu_task is not None and not self._menu_task.done()
+        if busy or self._waking is not None or self._person_on or not self.works_menus():
+            return None
+        return self._spawn(self._ask_guide(self._so_far(text)))
+
+    def _so_far(self, text):
+        """What the menu has said since it was last answered, up to `text`: its options come in pieces
+        ("For all other inquiries, press", "4"), and a piece alone says nothing."""
+        return f'{self._menu_said} {text}'.strip()[-MENU_SAID_CHARS:]
 
     # The voice, unheard ---------------------------------------------------------------------
 
@@ -195,11 +255,14 @@ class MenuMixin:
 
     # The menu -------------------------------------------------------------------------------
 
-    def _menu_heard(self, text):
-        """The judge is sure a menu is talking: the voice goes quiet and the next step is worked out."""
-        self.at_menu = True
+    def _menu_heard(self, text, ahead=None):
+        """A menu or another machine is talking: the voice goes quiet and the next step is worked out
+        (`ahead`: already asked for)."""
+        self.at_menu = self._machine_on = self._machine_heard = True
+        self._person_on = False
         self._forget_held()  # said to the menu
-        self._menu_next, self._menu_asking = text, None
+        self._menu_said = self._so_far(text)
+        self._menu_next, self._menu_asking = (self._menu_said, ahead), None
         if self._menu_task is None or self._menu_task.done():
             self._menu_task = self._spawn(self._work_menus())
 
@@ -211,21 +274,29 @@ class MenuMixin:
     async def _work_menus(self):
         """One step at a time, each from the latest the menu has said."""
         while self._menu_next is not None and not self._menu_over():
-            latest, self._menu_next = self._menu_next, None
-            await self._work_menu(latest)
+            (latest, ahead), self._menu_next = self._menu_next, None
+            await self._work_menu(latest, ahead)
 
-    async def _work_menu(self, latest):
-        self._menu_steps += 1
-        if self._menu_steps > MENU_MAX_STEPS:
-            self.ctx.event('call.menu_gave_up', steps=MENU_MAX_STEPS)
-            self._write_note('The phone menu kept coming back; Smitline hung up.')
-            self._start_hangup('hangup', disclose=False)
-            return
-        step = await self._menu_step(latest)
+    async def _work_menu(self, latest, ahead=None):
+        for speaker, said in self.joiner.flush():  # the transcript up to now
+            self.ctx.add_transcript(speaker, said)
+            if speaker == 'agent':
+                self._check_disclosure(said)
+        step = None if ahead is None else await ahead
+        for model in (self.menu_model, self.backend_model)[ahead is not None:]:
+            if step is not None or self._menu_over():
+                break
+            step = await self._ask_guide(latest, model)
         if self._menu_over():
             return
         if step is None:  # the voice may talk again; the menu, when it comes back, is tried again
             await self._leave_menu()
+            return
+        self._menu_steps += step['action'] != 'wait'
+        if self._menu_steps > MENU_MAX_STEPS:
+            self.ctx.event('call.menu_gave_up', steps=MENU_MAX_STEPS)
+            self._write_note('The phone menu kept coming back; Smitline hung up.')
+            self._start_hangup('hangup', disclose=False)
             return
         action = step['action']
         self.ctx.event('call.menu_step', action=action)
@@ -233,6 +304,7 @@ class MenuMixin:
             await self._press_menu(step['keys'])
         elif action == 'say' and step['words'] and self.live is not None:
             from phone_prompts import menu_say_cue
+            self._menu_said = ''
             await self._leave_menu()
             await self.live.append('session.commentary.append', menu_say_cue(step['words']))
         elif action == 'ask_agent' and step['words']:
@@ -240,47 +312,58 @@ class MenuMixin:
             self._menu_asking = latest
         elif action == 'person':
             await self._leave_menu(person=True)
-            self._connect_owner_now()
+            self._person_answered()
+        elif action == 'voicemail':  # the voice leaves its message, or hangs up, as on any call
+            self._machine_on = False
+            await self._leave_menu(person=True)
         elif action == 'end' and self._menu_steps > 1:
             self._write_note('The phone menu could not take the call further; Smitline hung up.')
             self._start_hangup('hangup', disclose=False)
 
-    async def _menu_step(self, latest):
-        """The guide's next step, or None when it gave none. Its tokens count as the backend's."""
-        if self._menu_guide is None:
+    async def _ask_guide(self, latest, model=None):
+        """The guide's next step, or None when it gave none. From the fast model, unless told."""
+        model = model or self.menu_model
+        if model not in self._menu_guides:
             factory = getattr(self.line, 'menu_guide_factory', None) or (
-                lambda key, model: MenuGuide(key, model=model))
-            self._menu_guide = factory(self.api_key, self.backend_model)
-        for speaker, said in self.joiner.flush():  # the transcript up to now
-            self.ctx.add_transcript(speaker, said)
-            if speaker == 'agent':
-                self._check_disclosure(said)
+                lambda key, model: MenuGuide(key, model=model, timeout=(
+                    MENU_TIMEOUT if model == self.backend_model else MENU_FAST_TIMEOUT)))
+            self._menu_guides[model] = factory(self.api_key, model)
         instructions = menu_instructions(self.brief, background=self._menu_background,
                                          can_ask=self.desk is not None)
-        heard = menu_input(self.ctx.transcript, latest, self._menu_notes)
-        for _ in range(MENU_TRIES):
-            at, started = datetime.now(timezone.utc), time.monotonic()
-            try:
-                step, tokens = await self._menu_guide.step(instructions, heard)
-                if step['action'] == 'press':
-                    menu_keys(step['keys'])
-            except Exception as error:
-                self.ctx.event('call.menu_step_failed', code=type(error).__name__)
-                if self._menu_over():
-                    return None
-                continue
-            for key, value in tokens.items():
-                self.backend_tokens[key] = self.backend_tokens.get(key, 0) + value
-            self.backend_steps.add(at, time.monotonic() - started, tokens,
-                                   tools=[f"menu_{step['action']}"])
-            return step
-        return None
+        so_far = list(self.ctx.transcript)
+        if self.joiner.parts:  # said, and not a line of the transcript yet
+            so_far.append({'speaker': self.joiner.speaker, 'text': ''.join(self.joiner.parts)})
+        heard = menu_input(so_far, latest, self._menu_notes)
+        at, started = datetime.now(timezone.utc), time.monotonic()
+        try:
+            step, tokens = await self._menu_guides[model].step(instructions, heard)
+            if step['action'] == 'press':
+                menu_keys(step['keys'])
+        except Exception as error:
+            self.ctx.event('call.menu_step_failed', code=type(error).__name__)
+            return None
+        total = self.backend_tokens if model == self.backend_model else self.menu_tokens
+        for key, value in tokens.items():
+            total[key] = total.get(key, 0) + value
+        self.backend_steps.add(at, time.monotonic() - started, tokens,
+                               tools=[f"menu_{step['action']}"],
+                               model=None if model == self.backend_model else model)
+        return step
+
+    def menu_usage(self):
+        """What the fast model used, for the call's usage."""
+        if not any(self.menu_tokens.values()):
+            return {}
+        return {'menuTokens': dict(self.menu_tokens), 'menuModel': self.menu_model}
 
     async def _press_menu(self, keys):
         # What the menu said before the key is dealt with; what it says from now on answers it.
         self._forget_held()
-        self._unjudged, self._menu_next = '', None
-        await self._press(menu_keys(keys))
+        self._unjudged, self._menu_next, self._menu_said = '', None, ''
+        output = await self._press(menu_keys(keys))
+        if output['ok'] and self.live is not None:
+            from phone_prompts import menu_pressed_note
+            await self.live.append('session.thinking.append', menu_pressed_note(output['pressed']))
 
     def _ask_for_menu(self, words):
         """The menu wants something the brief does not give: the agent is asked, once for each."""

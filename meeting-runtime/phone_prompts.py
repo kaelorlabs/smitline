@@ -171,12 +171,31 @@ def phone_menus_rule(who):
 
 def phone_menus_handled(who):
     """The voice's rule when Smitline works the menus itself (phone_menu.py)."""
-    return ('Phone menus: an automated phone menu is a recording that lists options and the key to '
-            'press for each. Your system presses the keys for you, by itself. Say nothing to a menu: '
-            'do not greet it, answer it, or say a number or what you are pressing. Speak at a menu '
-            'only when a note tells you what to say. A menu never hears your opening, so when a '
-            'person comes on after one, open with them as you would have: that you are calling on '
-            f'behalf of {who}, why, and that you are their AI assistant. Then carry on as usual.')
+    return ('Phone menus and recordings: many lines are answered by a machine first: a menu that lists '
+            'options and the key to press for each, a voice bot that asks why you are calling, or '
+            'recorded announcements while you wait for someone. Your system gets you past them by '
+            'itself: it presses the keys, and a note tells you when to say something. Until then say '
+            'nothing to a machine: do not greet it, answer it, thank it, or say what you are pressing. '
+            'Never say goodbye to one or end the call because it stopped talking: nobody has answered '
+            'yet. A machine never hears your opening, so when a person comes on, open with them as you '
+            f'would have: that you are calling on behalf of {who}, why, and that you are their AI '
+            'assistant. Then carry on as usual.')
+
+
+def connect_owner_rule(who):
+    """The voice's rule for a call the owner takes over once a person answers (connectOwner)."""
+    return (f'Connecting {who}: {who} wants to talk with the person themselves. Once a person answers, '
+            f"your system rings {who}'s phone by itself, and a note tells you. Tell the person you are "
+            f'getting {who} on the line, and keep them company until {who} joins. The call has not done '
+            f'its job until {who} has talked with a person: before that, do not say goodbye or hang up, '
+            'unless the person wants to end the call.')
+
+
+def menu_pressed_note(shown):
+    """Silent context for the voice: what its system pressed, so it knows how the call got where it
+    is, and can say so truthfully when asked."""
+    return (f'Your system pressed {shown} at the phone menu. This is only for you to know: say '
+            'nothing to the menu.')
 
 
 def menu_say_cue(words):
@@ -321,6 +340,7 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
          'voicemail_left only after leaving a message on a recording. If a recording says the '
          'mailbox is not set up or is full, or that the person cannot be reached, and there is no '
          'beep, say nothing to it and end the call with the reason other.'),
+        (connect_owner_rule(who) if brief.connect_owner and not inbound else ''),
         ((phone_menus_handled if menus_handled else phone_menus_rule)(who)
          if brief.phone_menus else ''),
         (hold_rule() if hold else ''),
@@ -464,7 +484,7 @@ def disclosure_reminder(brief):
             f'"Oh, and just so you know, I\'m {who}\'s AI assistant." Then say goodbye.')
 
 
-# Ringing the owner's phone (phone_owner.py): connectOwner once a person picks up after a hold,
+# Ringing the owner's phone (phone_owner.py): connectOwner once a person is on the line,
 # or transfer_call_to_me. They press 1 to talk with the person; otherwise the voice carries on.
 OWNER_DECLINED = 'No problem. Smitline will carry on with the call.'
 

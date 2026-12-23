@@ -12,6 +12,9 @@ The Decisions API picks one of fixed choices and says how sure it is, about 10 t
 a Responses call, and bills input tokens only: a check of about 230 tokens costs about $0.00002
 (gpt-6-luna, $0.10 per million). Tried on 2026-11-11: a queue message, a rep's greeting, a menu
 and a French hold message came back hold, person, menu and hold, at 0.89 to 0.97 confidence.
+On 2026-12-22 a bank's voice bot ("I understand you're calling about your account, is that
+correct?") passed for a person at 0.91 to 0.95; with the voice bots named below it is a menu at 0.96
+and up, and people who answer are still people.
 """
 import json
 
@@ -30,13 +33,18 @@ LINE_QUESTION = {
                      'What is talking? Judge by what the words are, in any language.'),
     'choices': [
         {'value': 'person', 'description': 'A live person speaking: greeting the caller, asking or '
-                                           'answering something, or saying they will be right back.'},
+                                           'answering something, or saying they will be right back. '
+                                           'Not a machine that talks like one.'},
         {'value': 'hold', 'description': 'A recording or message meaning the caller is waiting on hold '
                                          'or in a queue (everyone is busy, calls are answered in order, '
-                                         'stay on the line, an expected wait), or a person asking the '
-                                         'caller to hold.'},
-        {'value': 'menu', 'description': 'An automated phone menu reading options or asking the caller '
-                                         'to press or say something.'},
+                                         'stay on the line, an expected wait), or anyone saying that the '
+                                         'caller is being put on hold, or put through to someone.'},
+        {'value': 'menu', 'description': 'An automated phone system: a menu reading options or asking '
+                                         'the caller to press or say something, or a voice bot (it '
+                                         'called itself a voice or virtual assistant earlier on the '
+                                         'call, asks for the reason for the call in a few words, gives '
+                                         'examples of what to say, or repeats back what it '
+                                         'understood).'},
         {'value': 'other', 'description': 'Anything else: a voicemail greeting, a call screener, or '
                                           'words that fit nothing here.'},
     ],

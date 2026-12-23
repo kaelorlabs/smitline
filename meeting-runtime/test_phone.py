@@ -180,8 +180,12 @@ class FakeGuide:
     def __init__(self):
         self.steps = []
         self.asked = []
+        self.people = ()  # words it takes for a person's, whatever the script says
 
     async def step(self, instructions, heard):
+        if self.people and heard.endswith(tuple(self.people)):
+            return ({'action': 'person', 'keys': '', 'words': ''},
+                    {'input': 900, 'cached': 0, 'output': 20})
         self.asked.append((instructions, heard))
         step = self.steps.pop(0) if self.steps else {'action': 'wait'}
         if callable(step):

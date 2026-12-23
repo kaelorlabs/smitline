@@ -514,6 +514,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.call_sid = None
         self.stream_sid = None
         self.ws = None
+        self.public_base = None     # the address the provider sends this call's audio to
         self.live = None
         self.pacer = None
         self.joiner = UtteranceJoiner()
@@ -1395,6 +1396,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                 return
 
     def _watch_goodbye(self):
+        if self._machine_on and not self.voicemail_heard:
+            return  # nobody has answered yet: a goodbye to a recording ends nothing
         if self._hanging_up or (self._goodbye_watch is not None and not self._goodbye_watch.done()):
             return
         self._said_after_goodbye = ''
@@ -1902,7 +1905,7 @@ class PhoneLine:
         hold_listener_factory(environ): the listener a call on hold uses (default
         hold_listener.HoldListener.create); hold_judge_factory(api_key, model): what tells a hold
         queue or a person from the line's words (default hold_judge.HoldJudge). See phone_hold.py."""
-        self._public_url = public_url
+        self._find_public_url = public_url
         self._public_available = public_available
         self.environ = environ
         self.twilio_factory = twilio_factory or client_for
@@ -1956,6 +1959,16 @@ class PhoneLine:
         except TunnelError as error:
             return str(error)
         return None
+
+    async def _public_url(self):
+        """Where the phone provider reaches this computer. While a call's audio comes in through an
+        address, that address works and is not checked again: a quick tunnel that fails its check is
+        replaced, which would cut the call off."""
+        for session in self.sessions.values():
+            base = getattr(session, 'public_base', None)
+            if base and session.connected.is_set() and not session.finished.is_set():
+                return base
+        return await self._find_public_url()
 
     def _recording(self, ctx):
         """Record this call: the brief asked for it, or the owner's SMITLINE_RECORD_CALLS=1
@@ -2145,6 +2158,7 @@ class PhoneLine:
             base = (await self._public_url()).rstrip('/')
             if session.canceled:
                 return await self._finish(ctx, session)
+            session.public_base = base
             stream_url = 'wss://' + base.split('://', 1)[1] + '/twilio/media'
             # SMITLINE_STREAM_REALTIME=1 lets SignalWire's player smooth packet delays and bursts.
             realtime = (getattr(twilio, 'flavor', 'twilio') == 'signalwire'
@@ -2317,6 +2331,7 @@ class PhoneLine:
             usage['holdVoiceOffSeconds'] = int(session.holdbook.voice_off_seconds())
         usage.update(session.owner_usage())
         usage.update(session.judge_usage())
+        usage.update(session.menu_usage())
         if any(session.backend_tokens.values()):
             usage['backendTokens'] = {key: value for key, value in session.backend_tokens.items()
                                       if value or key in ('input', 'output')}
