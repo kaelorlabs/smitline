@@ -11,7 +11,7 @@
     },
     "serverInfo": {
       "name": "smitline",
-      "version": "0.3.21"
+      "version": "0.3.22"
     },
     "instructions": "To phone someone, join a meeting, or start a new meeting room for the user, call start_call with a complete brief (ask the user for anything missing, and pass the facts the call needs as context). Set canDo whenever you could help the people on the call, at least by answering questions about the user's work: without it nothing they ask reaches you. Then follow the call in the same turn: call wait_for_call again and again (since \"\" the first time, then live.cursor) until status is completed, failed, or canceled, and report the outcome. Once your turn ends, nothing from the call reaches you, and people on it wait for answers that never come. Each result's next says what to do now. If your app asks the user before each tool call, suggest once, as you start the first call, that they set wait_for_call, get_call and list_calls, and the two tools you use during a call (send_call_instruction, reply_to_call_request), to \"Always allow\" so following and helping a call needs no clicks; never suggest it for start_call, since each call costs money. Read live.transcript as the conversation happens; step in with send_call_instruction when you know something the call needs (a fact, a decision, the user's answer), or end_call if it goes wrong, and otherwise keep waiting. Answer each request in live.requests with reply_to_call_request (status as you work, then done): the voice passes it on, so don't repeat it with send_call_instruction. Messages for the user (kind message) need no answer: tell the user, and reply only with their own words. Keep following the call while you work, for example with a subagent, and never stop following it to fix something else. Following live also watches your other calls: requests from them come back in live.otherRequests, so answer them too. When you place a call because someone on a call asked, pass forRequest so it reports to them by itself. Answer questions only with what the user would want these people to know. If what they asked for fails, tell them at once with reply_to_call_request (done, ok: false, and why) instead of retrying quietly. For a phone call use channel 'phone' with an E.164 number as to; to join a Zoom, Teams, Google Meet or Daily meeting use channel 'meeting' with the invite URL as to, or to \"new\" to start a meeting of its own and send people the link the call returns as to. When the user has a meeting's dial-in details, add them as dialIn (the invitation text works): Smitline joins by phone if it cannot join by link, or when it has only the number. When the user has just connected Smitline or asks whether it is connected, say what it can do and offer both of its first things to try from how_to_smitline (topic overview): a quick call to their own phone, or a real errand such as calling a local restaurant. When the user asks about Smitline, its prices or their account, or a call was refused, how_to_smitline has the facts (topic account: their plan, call limits and balance)."
   },
@@ -186,7 +186,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
@@ -196,7 +196,7 @@
           },
           "connectOwner": {
             "type": "boolean",
-            "description": "Phone only: once a person picks up after a hold, ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+            "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
           },
           "afterHours": {
             "type": "boolean",
@@ -477,7 +477,7 @@
           },
           "phoneMenus": {
             "type": "boolean",
-            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never card numbers, PINs or passwords."
+            "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call (put an account or reference number in context), never PINs, passwords or card security codes."
           },
           "maxHoldMinutes": {
             "type": "integer",
@@ -487,7 +487,7 @@
           },
           "connectOwner": {
             "type": "boolean",
-            "description": "Phone only: once a person picks up after a hold, ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+            "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
           },
           "afterHours": {
             "type": "boolean",

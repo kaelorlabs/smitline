@@ -12,6 +12,9 @@ The Decisions API picks one of fixed choices and says how sure it is, about 10 t
 a Responses call, and bills input tokens only: a check of about 230 tokens costs about $0.00002
 (gpt-6-luna, $0.10 per million). Tried on 2026-11-11: a queue message, a rep's greeting, a menu
 and a French hold message came back hold, person, menu and hold, at 0.89 to 0.97 confidence.
+On 2026-12-22 a bank's voice bot ("I understand you're calling about your account, is that
+correct?") passed for a person at 0.91 to 0.95; with the voice bots named below it is a menu at 0.96
+and up, and people who answer are still people.
 """
 import json
 
@@ -30,20 +33,46 @@ LINE_QUESTION = {
                      'What is talking? Judge by what the words are, in any language.'),
     'choices': [
         {'value': 'person', 'description': 'A live person speaking: greeting the caller, asking or '
-                                           'answering something, or saying they will be right back.'},
+                                           'answering something, or saying they will be right back. '
+                                           'Not a machine that talks like one.'},
         {'value': 'hold', 'description': 'A recording or message meaning the caller is waiting on hold '
                                          'or in a queue (everyone is busy, calls are answered in order, '
-                                         'stay on the line, an expected wait), or a person asking the '
-                                         'caller to hold.'},
-        {'value': 'menu', 'description': 'An automated phone menu reading options or asking the caller '
-                                         'to press or say something.'},
+                                         'stay on the line, an expected wait), or anyone saying that the '
+                                         'caller is being put on hold, or put through to someone.'},
+        {'value': 'menu', 'description': 'An automated phone system: a menu reading options or asking '
+                                         'the caller to press or say something, or a voice bot (it '
+                                         'called itself a voice or virtual assistant earlier on the '
+                                         'call, asks for the reason for the call in a few words, gives '
+                                         'examples of what to say, or repeats back what it '
+                                         'understood).'},
         {'value': 'other', 'description': 'Anything else: a voicemail greeting, a call screener, or '
                                           'words that fit nothing here.'},
     ],
 }
 
 
-def hold_judge_request(model, earlier, latest):
+def connect_question(who):
+    """Asked along with LINE_QUESTION once the assistant has asked a person whether the owner may
+    come on the line (connectOwner): the owner's phone rings on their yes, never before."""
+    return {
+        'type': 'choice',
+        'name': 'connect',
+        'instructions': (f'The AI assistant has asked the person on the line whether {who}, whom it '
+                         'is calling for, may come on the line and talk with them. Going by their '
+                         'latest words: did they agree?'),
+        'choices': [
+            {'value': 'yes', 'description': 'They agreed, or asked for it themselves: yes, sure, go '
+                                            'ahead, put them on, I will hold for them.'},
+            {'value': 'no', 'description': 'They declined: not now, they cannot talk, they would '
+                                           'rather deal with the assistant, or they want to end the '
+                                           'call.'},
+            {'value': 'unclear', 'description': 'Neither yet: a question, a greeting, something else, '
+                                                'or the question has not been put to them yet.'},
+        ],
+    }
+
+
+def hold_judge_request(model, earlier, latest, also=()):
     """One decision: `earlier` is [(speaker, text)] of the call so far, most recent last."""
     lines = [f"{'Assistant' if speaker == 'agent' else 'Line'}: {text}"
              for speaker, text in list(earlier)[-HOLD_JUDGE_LINES:] if str(text or '').strip()]
@@ -51,7 +80,7 @@ def hold_judge_request(model, earlier, latest):
     return {
         'model': model,
         'input': f'{context}The latest words from the line:\n{latest}',
-        'questions': [LINE_QUESTION],
+        'questions': [LINE_QUESTION, *also],
     }
 
 
@@ -64,6 +93,7 @@ class HoldJudge:
         self._post = post or self._aiohttp_post
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
         self.calls = 0
+        self.also = {}  # the answers to the questions asked along with the last decision
 
     async def _aiohttp_post(self, payload):
         from aiohttp import ClientSession, ClientTimeout
@@ -75,14 +105,22 @@ class HoldJudge:
                     raise RuntimeError(f'hold check failed ({response.status})')
                 return body
 
-    async def decide(self, earlier, latest):
+    async def decide(self, earlier, latest, also=()):
         """(kind, confidence): 'person', 'hold', 'menu' or 'other', and how sure; (None, 0.0)
-        when it could not be judged."""
+        when it could not be judged. `also`: more questions for the same words; their answers are
+        in self.also afterwards, by name, as (choice, confidence)."""
         self.calls += 1
+        self.also = {}
         try:
-            response = await self._post(hold_judge_request(self.model, earlier, latest))
+            response = await self._post(hold_judge_request(self.model, earlier, latest, also))
         except Exception:
             return None, 0.0
+        for item in (response or {}).get('answers') or ():
+            if isinstance(item, dict) and item.get('name') != LINE_QUESTION['name']:
+                try:
+                    self.also[item.get('name')] = (item.get('choice'), float(item.get('confidence') or 0.0))
+                except (TypeError, ValueError):
+                    pass
         usage = (response or {}).get('usage') or {}
         self.tokens['input'] += int(usage.get('input_tokens') or 0)
         self.tokens['cached'] += int(((usage.get('input_tokens_details') or {}).get('cached_tokens')) or 0)

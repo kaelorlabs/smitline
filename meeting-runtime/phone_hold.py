@@ -50,6 +50,9 @@ WAKE_START_TIMEOUT = 20.0
 SLEEP_CLOSE_TIMEOUT = 5.0
 # The other side's words are judged (hold_judge.py) once they have stopped for this long.
 JUDGE_QUIET = 1.0
+# With connectOwner, the owner's phone rings once a person has been quiet for this long: they said
+# something and wait for an answer.
+PERSON_QUIET = 1.5
 # Sound on the line with no words for this long, while the voice has said nothing for
 # VOICE_QUIET_FOR_HOLD, is hold music: the call goes on hold. Of the line's frames since its last
 # words, at least MUSIC_SHARE must have been sound (louder than MUSIC_LEVEL_DB) rather than
@@ -249,6 +252,9 @@ class HoldMixin:
         self._unjudged = ''
         self._judge_timer = None
         self._words_at = None
+        self._line_loud_at = 0.0    # when the line last carried a sound
+        self._ring_pending = False  # a person answered, and is about to be asked for the owner
+        self._connect = None        # connectOwner with this person: 'asked', 'agreed' or 'declined'
         self._frames_since_words = 0
         self._loud_since_words = 0
         self._music_hold = None
@@ -338,6 +344,8 @@ class HoldMixin:
         if self._hanging_up or self.finished.is_set() or self.holdbook.on_hold or self.asleep:
             return
         self.holdbook.start('listener' if listener is not None else 'voice')
+        await self._leave_menu()  # with no listener the voice stays on, for whoever picks up
+        self._person_on = self._machine_on = False
         self._unanswered = 0  # what went unanswered before the hold says nothing about after it
         self._write_note('On hold.')
         self.ctx.event('call.on_hold', times=self.holdbook.times, by=by,
@@ -387,9 +395,13 @@ class HoldMixin:
         self._judge_timer = self._spawn(self._judge_after_quiet())
 
     async def _judge_after_quiet(self):
-        await asyncio.sleep(JUDGE_QUIET)
+        ahead = None
+        await self._until_quiet()
         text, self._unjudged = ' '.join(self._unjudged.split()), ''
-        if len(text.split()) < 2 or self._hanging_up:
+        # One word is too little to tell a hold by, but after a menu "Hello?" is someone picking up.
+        # after a menu "Hello?" is someone picking up, and "Sure." answers whether the owner may come on.
+        if (len(text.split()) < (1 if self._machine_on or self._connect == 'asked' else 2)
+                or self._hanging_up):
             return
         judge = self._hold_judge()
         if judge is None:
@@ -397,13 +409,56 @@ class HoldMixin:
         waking = self._waking
         earlier = [(entry.get('speaker'), entry.get('text')) for entry in self.ctx.transcript[-12:]
                    if entry.get('speaker') in ('agent', 'other')]
+        # The start of what they are saying, judged before the rest came: "Enter your number," and
+        # then "followed by the pound key." says nothing alone.
+        before = ' '.join(''.join(self.joiner.parts).split())
+        if self.joiner.speaker == 'other' and before.endswith(text) and before != text:
+            earlier.append(('other', before[:-len(text)].strip()))
         from hold_judge import sure
-        found, confidence = await judge.decide(earlier, text)
+        try:
+            ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
+            asked = self._connect == 'asked'
+            if asked:
+                from hold_judge import connect_question
+                found, confidence = await judge.decide(
+                    earlier, text, also=[connect_question(self.brief.on_behalf_of)])
+            else:
+                found, confidence = await judge.decide(earlier, text)
+            answered = sure(found, confidence) == 'person' and self._machine_on and self.works_menus()
+            if answered:
+                # After a machine, the menu's guide, which weighs the whole call, has to agree that a
+                # person answered: the judge sees a few lines, and a voice bot that chats passes for
+                # a person with it (0.76 and 0.84 on a courier's, 2026-12-23), as does a recording
+                # that says it will get someone. Only a guide that would answer a machine, with a
+                # key or a word, says so: anything else leaves the person to the voice.
+                ahead = ahead or self._spawn(self._ask_guide(self._so_far(text)))
+                step = await ahead
+                answered = step is None or step['action'] not in ('press', 'say')
+                if not answered:
+                    found, confidence = 'menu', 1.0
+        except asyncio.CancelledError:  # they talked on: judged with what they say next
+            self._unjudged = f'{text} {self._unjudged}'
+            if ahead is not None:
+                ahead.cancel()
+            raise
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
                        waking=waking is not None)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
+        # Once a machine is on the line, what it says is a machine's until it is surely a person's: a
+        # menu's options, a voice bot, the announcements while the call waits for someone.
+        # When the judge could not be asked at all, the voice is heard: nothing says it is a machine.
+        machine = kind == 'menu' or (self._machine_on and found is not None and kind != 'person')
+        if ahead is not None and not machine:
+            ahead.cancel()
         if self._hanging_up or self.finished.is_set():
             return
+        if self._ring_pending and found != 'person':
+            self._person_on = False  # it went on, and not as a person: a recording's opening words
+        if asked and self._connect == 'asked' and self._person_on and not machine:
+            # Their answer to whether the owner may come on. "Sure, I'll hold" is a yes, not a hold.
+            await self._heard_about_owner(*judge.also.get('connect', (None, 0.0)))
+            if self._connect == 'agreed':
+                return
         if waking is not None:
             # The voice was woken: what it heard is someone picking up, or the hold loop again.
             if self._waking is not waking:
@@ -419,10 +474,21 @@ class HoldMixin:
             return
         if kind == 'hold' and not self.holdbook.on_hold and not self.asleep and self.live is not None:
             await self._start_hold('line', why='words')
+        elif machine and self.works_menus() and not self.voicemail_heard:
+            self._menu_heard(text, ahead)  # Smitline presses the keys itself (phone_menu.py)
+            return
+        elif self.at_menu:
+            # Not a menu any more: the voice is heard again. By a person, or when nobody can tell,
+            # from the first thing it said to them.
+            await self._leave_menu(person=found in ('person', None))
+        if kind == 'person':
+            self._person_answered(text)
 
     def _line_sound(self, loud, now):
         """Each 20 ms of the line while the call is not on hold: sound with no words for a while,
         and the voice quiet, is hold music."""
+        if loud:
+            self._line_loud_at = now
         if (not self.can_hold() or self.holdbook.on_hold or self.asleep or self._hanging_up
                 or self.keying or self.voicemail_heard or self.started_at is None):
             return
@@ -459,6 +525,7 @@ class HoldMixin:
         if self.asleep or self.live is None or self._hanging_up:
             return False
         self._waking = None
+        await self._leave_menu()  # what the voice said to nobody is dropped
         if reason == 'hold' and self._listener is not None:
             self._tell_listener('listen')
         self._frames.clear()
@@ -668,8 +735,68 @@ class HoldMixin:
         if by == 'person':
             self._write_note(f'Someone picked up after {waited(seconds)} on hold.')
         self._publish_hold()
-        if by == 'person' and self.brief.connect_owner and not self.calling_owner:
-            self._spawn(self.ring_owner('pickup'))
+        if by == 'person':
+            self._person_answered()
+
+    def _person_answered(self, words=''):
+        """A person is on the line: with connectOwner, the owner's phone rings, once for each. A
+        menu or a hold after them leads to someone new."""
+        if self._person_on:
+            return
+        self._person_on, self._machine_on = True, False
+        self._connect = None  # someone new
+        if self.brief.connect_owner and not self.calling_owner and not self._ring_pending:
+            self._ring_pending = True
+            self._spawn(self._ring_for_person(words))
+
+    async def _ring_for_person(self, words):
+        """Ring the owner once the person has stopped to be answered. A recording's opening words, or a
+        voice bot putting the call through, can pass for a person. But a recording goes on talking,
+        and what it says next is judged again; and once a machine has been on the line, the menu's
+        guide, which weighs the whole call, has to agree that someone answered."""
+        try:
+            while self._person_on and not self._hanging_up and not self.finished.is_set():
+                now = time.monotonic()
+                judged = not self._unjudged and (self._judge_timer is None or self._judge_timer.done())
+                if judged and (now - (self._line_loud_at or self._words_at or 0.0) >= PERSON_QUIET
+                               # or, on a noisy line, no words for longer
+                               or now - (self._words_at or 0.0) >= 2 * PERSON_QUIET):
+                    step = await self._ask_guide(words) if words and self._machine_heard else None
+                    if not self._person_on:
+                        return
+                    if step is not None and step['action'] != 'person':
+                        self._person_on = False
+                        self._menu_heard(words)  # a machine after all: quiet again, until someone answers
+                        return
+                    self._ring_pending = False
+                    await self._ask_for_owner()
+                    return
+                await asyncio.sleep(min(0.1, PERSON_QUIET / 4))
+        finally:
+            self._ring_pending = False
+
+    async def _ask_for_owner(self):
+        """A person is on the line: the voice asks them whether the owner may come on. The owner's
+        phone rings on their yes (_heard_about_owner), which is not the voice's to decide: what it
+        says and what happens came apart before (it said it pressed a key, and never did)."""
+        from phone_prompts import owner_ask_cue
+        self._connect = 'asked'
+        self.ctx.event('call.owner_asked_for')
+        if self.live is not None and not self.asleep:
+            await self.live.append('session.commentary.append', owner_ask_cue(self.brief))
+
+    async def _heard_about_owner(self, answer, confidence):
+        """What the person said to the owner coming on, as the judge read it."""
+        from hold_judge import SURE
+        from phone_prompts import owner_not_wanted_cue
+        if confidence < SURE or answer not in ('yes', 'no'):
+            return  # a question, or something else: the voice answers, and asks again
+        self._connect = 'agreed' if answer == 'yes' else 'declined'
+        self.ctx.event('call.owner_' + ('agreed_to' if answer == 'yes' else 'not_wanted'))
+        if answer == 'yes':
+            await self.ring_owner('pickup')
+        elif self.live is not None and not self.asleep:
+            await self.live.append('session.commentary.append', owner_not_wanted_cue(self.brief))
 
     async def _hold_timeout(self):
         book = self.holdbook

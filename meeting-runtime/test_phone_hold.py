@@ -885,11 +885,15 @@ class OwnerTests(unittest.IsolatedAsyncioTestCase):
         await until(lambda: len(FakeLive.instances) == 2 and not session.asleep)
         woken = FakeLive.instances[-1]
         woken.push({'type': 'session.output_audio.delta', 'delta': SPEECH})
+        await until(lambda: any('may put Robin on the line' in text for _kind, text in woken.appends))
+        self.assertEqual(self.owner_calls(), [])  # not before they agree
+        self.h.judge.kinds.append('person')
+        woken.push({'type': 'session.input_transcript.delta', 'delta': 'Sure, put them on.'})
         await until(lambda: self.owner_calls())
         call = self.owner_calls()[0]
         self.assertEqual(call['from_'], '+15005550006')
         self.assertIn('Hi Robin, it is Smitline.', call['twiml'])
-        self.assertIn('Book a table for 4 at 7pm', call['twiml'])
+        self.assertIn('is on the line for you. Press 1 to talk to them now.', call['twiml'])
         self.assertTrue(call['status_callback'].endswith(f'/twilio/owner-status/{record["id"]}'))
         self.assertEqual(self.events(record, 'call.owner_ringing'), [{'why': 'pickup'}])
         await until(lambda: any('getting Robin on the line' in text for _kind, text in woken.appends))

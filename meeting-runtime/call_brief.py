@@ -222,7 +222,7 @@ class CallBrief:
     phone_menus: bool = False
     # Phone only: how long the call may wait on hold in all (None: DEFAULT_MAX_HOLD_MINUTES).
     max_hold_minutes: int = None
-    # Phone only: once a person picks up after a hold, ring the owner's phone and connect them.
+    # Phone only: once a person is on the line and agrees to it, ring the owner's phone and connect them.
     connect_owner: bool = False
     webhook_url: str = None
     # Meetings only: {'enabled', 'defaultOn', 'avatarDataUri'}, as the meeting daemon takes it.
