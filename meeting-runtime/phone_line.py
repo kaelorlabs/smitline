@@ -26,6 +26,7 @@ from call_hooks import CallRefused
 from call_hooks import LineNotReady as NotReady
 import ops_log
 from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
+from phone_menu import MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_prompts import (
@@ -478,7 +479,7 @@ def voicemail_max_seconds(env):
     return seconds if math.isfinite(seconds) and seconds >= 0 else VOICEMAIL_MAX_SECONDS
 
 
-class PhoneSession(HoldMixin, OwnerLegMixin):
+class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
     """One phone call bridged to GPT-Live. Its audio passes through here, so it can wait on hold
     with the voice switched off (phone_hold.py) and connect the owner's phone (phone_owner.py)."""
 
@@ -586,6 +587,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self._voice_closed_seconds = 0
         self._voice_starts = 0
         self._init_hold()
+        self._init_menu()
         self._init_owner()
 
     # Configuration -------------------------------------------------------
@@ -615,6 +617,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self.backend_model = env.get('SMITLINE_PHONE_BACKEND_MODEL') or DEFAULT_BACKEND_MODEL
         self.voice_model = live_model(env)
         hold = self.can_hold()
+        menus = self.works_menus()
+        self._menu_background = backend_background(profile, contact, session, owner)
         seed = voice_input(notes)
         if resume_note:
             seed = resume_input(seed, self.ctx.transcript, resume_note)
@@ -623,13 +627,14 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
                                             recording=self.recording, contact=contact,
                                             has_notes=bool(notes),
                                             boundaries=(profile or {}).get('boundaries') or (),
-                                            calling_owner=self.calling_owner, hold=hold),
+                                            calling_owner=self.calling_owner, hold=hold,
+                                            menus_handled=menus),
             audio_format=PCMU8,
             voice=self.brief.voice or default_voice(owner_settings(self.ctx, env)),
             delegation=delegation_config(
                 self.brief, model=self.backend_model,
                 web_search=env.get('SMITLINE_PHONE_WEB_SEARCH') == '1', inbound=self.inbound,
-                background=backend_background(profile, contact, session, owner), hold=hold),
+                background=self._menu_background, hold=hold, menus_handled=menus),
             seed_input=seed,
             model=self.voice_model,
         )
@@ -939,6 +944,9 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         self._live_ended()
 
     def _output_audio(self, event):
+        if self.at_menu:
+            self._hold_back(event)  # a menu hears nothing from the voice (phone_menu.py)
+            return
         now = time.monotonic()
         self.last_output_at = now
         if _is_speech(event.get('delta') or ''):
@@ -1035,22 +1043,26 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         except ValueError as error:
             output = {'ok': False, 'error': str(error)}
         else:
-            shown = shown_keys(keys)
-            async with self._keys_lock:
-                self.keying = True
-                try:
-                    await self._send_keys(keys)
-                except Exception as error:
-                    self.ctx.event('call.keys_failed', keys=shown, code=_error_code(error))
-                    output = {'ok': False, 'error': 'The keys could not be pressed.'}
-                else:
-                    self.ctx.event('call.keys_pressed', keys=shown)
-                    output = {'ok': True, 'pressed': shown}
-                finally:
-                    self.keying = False
-                    self.last_activity = time.monotonic()
+            output = await self._press(keys)
         if self.live is not None:
             await self.live.submit_function_output(call['call_id'], tool_output(output))
+
+    async def _press(self, keys):
+        """Press `keys` (menu_keys) and record it; what to tell whoever asked for them."""
+        shown = shown_keys(keys)
+        async with self._keys_lock:
+            self.keying = True
+            try:
+                await self._send_keys(keys)
+            except Exception as error:
+                self.ctx.event('call.keys_failed', keys=shown, code=_error_code(error))
+                return {'ok': False, 'error': 'The keys could not be pressed.'}
+            finally:
+                self.keying = False
+                self.last_activity = time.monotonic()
+        self.ctx.event('call.keys_pressed', keys=shown)
+        self._write_note(f'Pressed {shown}.')  # only what was really pressed
+        return {'ok': True, 'pressed': shown}
 
     async def _send_keys(self, keys):
         """Press `keys` (menu_keys) on a relayed call. SignalWire takes each key as a dtmf message
@@ -1074,6 +1086,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
     async def deliver(self, note):
         """A note about a request, for the voice (call_requests.appends). An answer the person must
         hear (`say`) is also cued at the next pause (_tell_at_pause)."""
+        self._menu_told(note.get('text'))
         if self.live is None:
             if self.asleep and not self._hanging_up:
                 self._held_notes.append(('deliver', note))  # told when the voice wakes
@@ -1141,6 +1154,9 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
     def _transcript(self, event):
         now = time.monotonic()
         source = 'other' if 'input_transcript' in event['type'] else 'agent'
+        if source == 'agent' and self.at_menu:
+            self._hold_back(event)
+            return
         delta = event.get('delta') or ''
         if source == 'agent' and self._telling:
             for request_id in self._telling:  # an answer waiting for a pause: was it said?
@@ -1175,6 +1191,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
                         and voicemail_prompt(self._other_recent)):
                     self.voicemail_heard = True
                     self.ctx.event('call.voicemail_heard')
+                    if self.at_menu:
+                        self._spawn(self._leave_menu())
                     self._watch_voicemail()
                 if self._goodbye_watch is not None:
                     self._said_after_goodbye += delta
@@ -1365,7 +1383,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
                 # AI disclosure comes first when it has not been said yet.
                 await self.hangup('hangup')
                 return
-            if not prompted and quiet >= SILENCE_PROMPT_SECONDS:
+            if not prompted and quiet >= SILENCE_PROMPT_SECONDS and not self.at_menu:
                 prompted = True
                 if self.live is not None:
                     await self.live.append('session.commentary.append',
@@ -1552,6 +1570,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
         if self._hanging_up:
             return
         self._hanging_up = True
+        if self.at_menu:
+            disclose = False  # a menu needs no goodbye, and hears nothing
         requested_at = time.monotonic()
         set_reason = self.end_reason is None
         if set_reason:
@@ -1605,6 +1625,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
 
     async def instruct(self, text, *, silent=False):
         """Guidance acts now; a silent note is context the model uses when it helps."""
+        self._menu_told(text)
         if self.live is None:
             if self.asleep and not self._hanging_up:
                 self._held_notes.append(('instruct', (text, silent)))  # given when it wakes
@@ -1631,7 +1652,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
             self._voicemail_event('asked_to_end')
             self._start_hangup('hangup', disclose=False)
             return True
-        if not self._person_spoke():
+        if self.at_menu or not self._person_spoke():
             # Answered, but only by a machine so far (call screening) or by silence: nobody to say
             # goodbye to. In a live test the phone kept ringing through a 12-second goodbye.
             self.ctx.event('call.no_person_hangup')
@@ -1876,7 +1897,7 @@ class PhoneLine:
     def __init__(self, *, public_url, environ, twilio_factory=None, live_factory=None,
                  status_grace=5.0, public_available=None, connect_timeout=CONNECT_TIMEOUT,
                  sip_client_factory=None, sideband_factory=None, hold_listener_factory=None,
-                 hold_judge_factory=None):
+                 hold_judge_factory=None, menu_guide_factory=None):
         """public_url: async callable returning the https base URL Twilio can reach.
         hold_listener_factory(environ): the listener a call on hold uses (default
         hold_listener.HoldListener.create); hold_judge_factory(api_key, model): what tells a hold
@@ -1887,6 +1908,7 @@ class PhoneLine:
         self.twilio_factory = twilio_factory or client_for
         self.hold_listener_factory = hold_listener_factory
         self.hold_judge_factory = hold_judge_factory
+        self.menu_guide_factory = menu_guide_factory  # (api_key, model): phone_menu.MenuGuide
         self.live_factory = live_factory or (lambda key, config: LiveSession(key, config))
         self.sip_client_factory = sip_client_factory or (lambda key: LiveSipClient(key))
         self.sideband_factory = sideband_factory or (lambda key, session_id: LiveSideband(key, session_id))

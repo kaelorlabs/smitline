@@ -169,6 +169,28 @@ def phone_menus_rule(who):
             'assistant. Then carry on as usual.')
 
 
+def phone_menus_handled(who):
+    """The voice's rule when Smitline works the menus itself (phone_menu.py)."""
+    return ('Phone menus: an automated phone menu is a recording that lists options and the key to '
+            'press for each. Your system presses the keys for you, by itself. Say nothing to a menu: '
+            'do not greet it, answer it, or say a number or what you are pressing. Speak at a menu '
+            'only when a note tells you what to say. A menu never hears your opening, so when a '
+            'person comes on after one, open with them as you would have: that you are calling on '
+            f'behalf of {who}, why, and that you are their AI assistant. Then carry on as usual.')
+
+
+def menu_say_cue(words):
+    """Cue for a menu that takes spoken answers."""
+    return f'The phone menu is waiting for a spoken answer. Say only this, and nothing else: {words}'
+
+
+def after_menu_cue(brief):
+    """Cue when a person picks up after a menu and has heard nothing the voice said."""
+    return ('A person is on the line now, after the phone menu. They have not heard anything you said '
+            f'before. Open with them now: that you are calling on behalf of {brief.on_behalf_of}, why, '
+            'and that you are their AI assistant.')
+
+
 def hold_rule():
     """How the voice waits on hold (calls that can: outgoing, with the audio through Smitline).
 
@@ -211,7 +233,8 @@ def back_from_hold(brief, seconds):
 
 
 def voice_instructions(brief, *, inbound=False, recording=False, contact=None, has_notes=False,
-                       boundaries=(), calling_owner=False, hold=False):
+                       boundaries=(), calling_owner=False, hold=False,
+                       menus_handled=False):
     who = brief.on_behalf_of
     # Who and why come first, so the call sounds genuine (people hung up on openings that led with
     # "AI assistant"); that it is an AI follows in the same opening, before they answer.
@@ -298,7 +321,8 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
          'voicemail_left only after leaving a message on a recording. If a recording says the '
          'mailbox is not set up or is full, or that the person cannot be reached, and there is no '
          'beep, say nothing to it and end the call with the reason other.'),
-        (phone_menus_rule(who) if brief.phone_menus else ''),
+        ((phone_menus_handled if menus_handled else phone_menus_rule)(who)
+         if brief.phone_menus else ''),
         (hold_rule() if hold else ''),
         ('Notes: during the call your system may send you notes, such as reminders or hints about '
          f"who answered, and so may {who}'s agent (\"From {who}'s agent: ...\"). Never read a note "
@@ -337,7 +361,7 @@ DO_NOT_CALL_BACKEND = (
     'keep going.')
 
 
-def backend_instructions(brief, *, inbound=False, background='', hold=False):
+def backend_instructions(brief, *, inbound=False, background='', hold=False, menus_handled=False):
     role = ('the voice assistant answering calls for' if inbound else
             'the voice assistant on a phone call made for')
     return '\n\n'.join(part for part in [
@@ -356,7 +380,7 @@ def backend_instructions(brief, *, inbound=False, background='', hold=False):
         ('Call end_call only after the assistant has said goodbye, the other party has ended the '
          'conversation, or a voicemail message was left. When the voice assistant says the call '
          'is going nowhere, end it with the reason not_productive.'),
-        (PHONE_MENUS_BACKEND if brief.phone_menus else None),
+        (PHONE_MENUS_BACKEND if brief.phone_menus and not menus_handled else None),
         (HOLD_BACKEND if hold else None),
         (call_requests.backend_instructions(brief.on_behalf_of, brief.can_do)
          if brief.can_do else None),
@@ -368,11 +392,11 @@ def backend_instructions(brief, *, inbound=False, background='', hold=False):
 
 
 def delegation_config(brief, *, model=None, web_search=False, inbound=False, background='',
-                      hold=False):
+                      hold=False, menus_handled=False):
     tools = [END_CALL_TOOL]
     if opts_out(brief, inbound=inbound):
         tools.append(DO_NOT_CALL_TOOL)
-    if brief.phone_menus and not inbound:
+    if brief.phone_menus and not inbound and not menus_handled:
         tools.append(PRESS_KEYS_TOOL)
     if hold:
         tools.append(WAIT_ON_HOLD_TOOL)
@@ -385,7 +409,7 @@ def delegation_config(brief, *, model=None, web_search=False, inbound=False, bac
         'responses': {
             'model': model or DEFAULT_BACKEND_MODEL,
             'instructions': backend_instructions(brief, inbound=inbound, background=background,
-                                                 hold=hold),
+                                                 hold=hold, menus_handled=menus_handled),
             'tools': tools,
             'tool_choice': 'auto',
         },

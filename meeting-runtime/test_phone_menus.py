@@ -1,10 +1,12 @@
 """Phone menus: the voice presses keys ("press 2 for billing") on phone calls, unless the brief
 says phoneMenus: false."""
+import asyncio
 import base64
 import json
 import math
 import tempfile
 import unittest
+import unittest.mock
 
 from call_brief import CallBrief
 from call_recorder import ULAW
@@ -266,6 +268,267 @@ class SipKeyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p for p in side.sent if p['type'] == 'transport.dtmf.send'],
                          [{'type': 'transport.dtmf.send', 'event': '3'},
                           {'type': 'transport.dtmf.send', 'event': '#'}])
+
+
+class WorkedMenuTests(unittest.IsolatedAsyncioTestCase):
+    """Smitline works the menu itself (phone_menu.py). On 2026-12-22 the voice told a real menu
+    "Got it, pressing 1 for English" four times over and never asked for the key."""
+
+    MENU = 'Thank you for calling. For English, press 1. Para español pulse dos.'
+
+    async def asyncSetUp(self):
+        FakeLive.instances = []
+        self.temp = tempfile.TemporaryDirectory()
+        self.h = PhoneHarness(self.temp.name)
+        self.h.twilio.flavor = 'signalwire'
+        self.quiet = unittest.mock.patch('phone_hold.JUDGE_QUIET', 0.02)
+        self.quiet.start()
+
+    async def asyncTearDown(self):
+        self.quiet.stop()
+        await self.h.service.shutdown()
+        self.temp.cleanup()
+
+    async def call(self, **overrides):
+        record, session = await self.h.dial(**overrides)
+        ws, live, task = await self.h.connect(record, session)
+        live.push({'type': 'session.started', 'session': {}})
+        return record, session, ws, live, task
+
+    def events(self, record, kind):
+        return [e['data'] for e in self.h.service.events(record['id']) if e['type'] == kind]
+
+    def hears(self, live, words, kind):
+        self.h.judge.kinds.append(kind)
+        live.push({'type': 'session.input_transcript.delta', 'delta': words})
+
+    def says(self, live, words, seconds=0.2):
+        live.push({'type': 'session.output_transcript.delta', 'delta': words})
+        live.push({'type': 'session.output_audio.delta',
+                   'delta': base64.b64encode(b'\x2a' * int(8000 * seconds)).decode()})
+
+    def played(self, ws):
+        return sum(1 for m in ws.sent if m['event'] == 'media'
+                   and frame_level_db(base64.b64decode(m['media']['payload'])) >= SILENT_FRAME_DB)
+
+    def keys(self, ws):
+        return [m['dtmf']['digit'] for m in ws.sent if m['event'] == 'dtmf']
+
+    def lines(self, session):
+        return [(e['speaker'], e['text']) for e in session.ctx.transcript]
+
+    async def end(self, ws, task):
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 5)
+
+    async def test_the_key_is_pressed_though_the_voice_only_says_so(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.says(live, 'Got it, pressing 1 for English.')
+        await until(lambda: self.events(record, 'call.keys_pressed'))
+        self.assertEqual(self.keys(ws), ['1'])
+        self.assertEqual(self.events(record, 'call.keys_pressed'), [{'keys': '1'}])
+        self.assertEqual(live.outputs, [])  # nobody asked for it
+        self.assertEqual(self.played(ws), 0)  # and the menu heard nothing
+        self.assertEqual(self.lines(session), [('other', self.MENU), ('note', 'Pressed 1.')])
+        await self.end(ws, task)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertEqual(done['usage']['backendTokens'], {'input': 900, 'output': 20})
+        self.assertEqual(done['usage']['backendSteps'][0]['tools'], ['menu_press'])
+
+    async def test_the_guide_knows_the_call_and_the_keys_already_pressed(self):
+        record, session, ws, live, task = await self.call(objective='Ask about the October bill')
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'press', 'keys': '2'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.events(record, 'call.keys_pressed'), 4)
+        await session.instruct('The account number is 4471.', silent=True)
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: self.keys(ws) == ['1', '2'], 4)
+        instructions, heard = self.h.guide.asked[1]
+        self.assertIn('Ask about the October bill', instructions)
+        self.assertLess(heard.index('Note: Pressed 1.'), heard.index('Line: For billing, press 2.'))
+        self.assertIn('The account number is 4471.', heard)
+        await self.end(ws, task)
+
+    async def test_a_person_after_the_menu_hears_the_voices_answer_from_its_start(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.h.judge.kinds.append('person')
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'Hello?'})
+        self.says(live, "Hi, I'm calling on behalf of Robin.")
+        await until(lambda: not session.at_menu)
+        await until(lambda: self.played(ws) >= 10, 4)  # all 200 ms of it
+        self.assertIn(('agent', "Hi, I'm calling on behalf of Robin."),
+                      self.lines(session) + [('agent', session._agent_turn)])
+        self.assertEqual([c for k, c in live.appends if 'after the phone menu' in c], [])
+        await self.end(ws, task)
+
+    async def test_a_speech_made_to_nobody_is_not_played_to_the_person(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.says(live, 'A long story.', seconds=9)
+        await until(lambda: session._menu_held_seconds > 8)
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: any('after the phone menu' in c for _k, c in live.appends))
+        self.assertEqual(self.played(ws), 0)
+        await self.end(ws, task)
+
+    async def test_a_key_worked_out_too_late_is_not_pressed(self):
+        record, session, ws, live, task = await self.call()
+        picked_up = asyncio.Event()
+
+        async def slow():
+            await picked_up.wait()
+            return {'action': 'press', 'keys': '1'}
+        self.h.guide.steps = [slow]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.h.guide.asked)
+        self.hears(live, 'Hi, this is Dana.', 'person')
+        await until(lambda: not session.at_menu)
+        picked_up.set()
+        await until(lambda: session._menu_task.done())
+        self.assertEqual(self.keys(ws), [])
+        await self.end(ws, task)
+
+    async def test_a_failed_step_is_tried_again_then_the_voice_is_heard(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [RuntimeError('503'), {'action': 'press', 'keys': '1'}]
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.keys(ws) == ['1'], 4)
+        self.h.guide.steps = [RuntimeError('503'), {'action': 'press', 'keys': 'one'}]
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: not session.at_menu)
+        self.assertEqual(self.keys(ws), ['1'])
+        self.assertEqual(len(self.events(record, 'call.menu_step_failed')), 3)
+        await self.end(ws, task)
+
+    async def test_a_menu_that_takes_words_is_told_them(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'say', 'words': 'billing'}]
+        self.hears(live, 'In a few words, tell me why you are calling.', 'menu')
+        await until(lambda: any(c.endswith('nothing else: billing') for _k, c in live.appends))
+        self.says(live, 'Billing.')
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def test_what_the_menu_wants_and_nobody_gave_is_asked_of_the_agent_once(self):
+        record, session, ws, live, task = await self.call(canDo='Answer questions')
+        ask = {'action': 'ask_agent', 'words': 'the account number'}
+        self.h.guide.steps = [ask, ask]
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 1 and session._menu_task.done())
+        self.hears(live, 'Enter your account number.', 'menu')
+        await until(lambda: len(self.h.guide.asked) == 2 and session._menu_task.done())
+        self.assertEqual([m['text'] for m in session.desk.messages],
+                         ['The phone menu asks for this: the account number'])
+        self.h.guide.steps = [{'action': 'press', 'keys': '4471#'}]
+        await session.instruct('It is 4471.', silent=True)  # entered, though the menu says no more
+        await until(lambda: self.keys(ws) == ['4', '4', '7', '1', '#'], 6)
+        self.assertIn('It is 4471.', self.h.guide.asked[2][1])
+        await self.end(ws, task)
+
+    async def test_after_a_menu_likely_a_menu_is_enough(self):
+        record, session, ws, live, task = await self.call()
+        self.h.guide.steps = [{'action': 'press', 'keys': '1'}, {'action': 'press', 'keys': '2'}]
+        self.hears(live, 'For existing accounts, press 2. Or stay on the line.', ('menu', 0.56))
+        await until(lambda: self.events(record, 'call.line_judged'))
+        self.assertEqual((session.at_menu, self.h.guide.asked), (False, []))
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: self.events(record, 'call.keys_pressed'), 4)
+        self.hears(live, 'For existing accounts, press 2. Or stay on the line.', ('menu', 0.56))
+        await until(lambda: self.keys(ws) == ['1', '2'], 4)
+        await self.end(ws, task)
+
+    async def test_when_nobody_can_tell_who_talks_the_voice_is_heard(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu and session._menu_task.done())
+        self.h.judge.kinds.append((None, 0.0))
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'Mm-hm, yes?'})
+        self.says(live, "Hi, I'm calling on behalf of Robin.")
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def test_a_menu_that_never_ends_ends_the_call(self):
+        with unittest.mock.patch('phone_menu.MENU_MAX_STEPS', 2):
+            record, session, ws, live, task = await self.call()
+            for step in range(1, 4):
+                self.hears(live, self.MENU, 'menu')
+                await until(lambda: session._menu_steps == step)
+            await asyncio.wait_for(task, 5)
+        self.assertEqual(self.events(record, 'call.menu_gave_up'), [{'steps': 2}])
+
+    async def test_a_hold_queue_after_the_menu_goes_on_hold(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.hears(live, 'All of our representatives are busy.', 'hold')
+        await until(lambda: self.events(record, 'call.on_hold') and not session.at_menu)
+        await self.end(ws, task)
+
+    async def voice_presses(self):
+        _record, _session, ws, live, task = await self.call()
+        await self.end(ws, task)
+        tools = [tool['name'] for tool in live.config['delegation']['responses']['tools']]
+        self.assertNotEqual('press_keys' in tools,
+                            'Your system presses the keys' in live.config['instructions'])
+        return 'press_keys' in tools
+
+    async def test_a_hold_after_the_menu_with_no_listener_leaves_the_voice_heard(self):
+        self.h.line.hold_listener_factory = lambda environ: None
+        record, session, ws, live, task = await self.call()
+        self.hears(live, self.MENU, 'menu')
+        await until(lambda: session.at_menu)
+        self.hears(live, 'All of our representatives are busy.', 'hold')
+        await until(lambda: self.events(record, 'call.on_hold'))
+        self.says(live, "Hi, I'm calling on behalf of Robin.")  # to the person who picked up
+        await until(lambda: self.played(ws) >= 10, 4)
+        await self.end(ws, task)
+
+    async def test_the_voice_has_no_key_tool(self):
+        self.assertFalse(await self.voice_presses())
+
+    async def test_with_the_judge_off_the_voices_backend_presses(self):
+        self.h.env['SMITLINE_HOLD_JUDGE_MODEL'] = 'off'
+        self.assertTrue(await self.voice_presses())
+
+    async def test_what_a_menu_says_during_a_step_gets_a_step_of_its_own(self):
+        record, session, ws, live, task = await self.call()
+        said_more = asyncio.Event()
+
+        async def slow():
+            await said_more.wait()
+            return {'action': 'wait'}
+        self.h.guide.steps = [slow, {'action': 'press', 'keys': '2'}]
+        self.hears(live, 'Our menu has changed.', 'menu')
+        await until(lambda: self.h.guide.asked)
+        self.hears(live, 'For billing, press 2.', 'menu')
+        await until(lambda: session._menu_next)
+        said_more.set()
+        await until(lambda: self.keys(ws) == ['2'], 4)
+        await self.end(ws, task)
+
+    async def test_words_heard_while_the_judge_was_asked_are_not_lost(self):
+        record, session, ws, live, task = await self.call()
+        decide, asked = self.h.judge.decide, asyncio.Event()
+
+        async def slow(earlier, latest):
+            if not asked.is_set():
+                asked.set()
+                await asyncio.sleep(5)
+            return await decide(earlier, latest)
+        self.h.judge.decide = slow
+        live.push({'type': 'session.input_transcript.delta', 'delta': 'For English,'})
+        await asyncio.wait_for(asked.wait(), 3)
+        live.push({'type': 'session.input_transcript.delta', 'delta': ' press 1.'})
+        await until(lambda: self.h.judge.asked)
+        self.assertEqual(self.h.judge.asked, ['For English, press 1.'])
+        await self.end(ws, task)
 
 
 if __name__ == '__main__':

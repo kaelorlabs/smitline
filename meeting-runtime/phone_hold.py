@@ -338,6 +338,7 @@ class HoldMixin:
         if self._hanging_up or self.finished.is_set() or self.holdbook.on_hold or self.asleep:
             return
         self.holdbook.start('listener' if listener is not None else 'voice')
+        await self._leave_menu()  # with no listener the voice stays on, for whoever picks up
         self._unanswered = 0  # what went unanswered before the hold says nothing about after it
         self._write_note('On hold.')
         self.ctx.event('call.on_hold', times=self.holdbook.times, by=by,
@@ -389,7 +390,8 @@ class HoldMixin:
     async def _judge_after_quiet(self):
         await asyncio.sleep(JUDGE_QUIET)
         text, self._unjudged = ' '.join(self._unjudged.split()), ''
-        if len(text.split()) < 2 or self._hanging_up:
+        # One word is too little to tell a hold by, but after a menu "Hello?" is someone picking up.
+        if len(text.split()) < (1 if self.at_menu else 2) or self._hanging_up:
             return
         judge = self._hold_judge()
         if judge is None:
@@ -398,7 +400,11 @@ class HoldMixin:
         earlier = [(entry.get('speaker'), entry.get('text')) for entry in self.ctx.transcript[-12:]
                    if entry.get('speaker') in ('agent', 'other')]
         from hold_judge import sure
-        found, confidence = await judge.decide(earlier, text)
+        try:
+            found, confidence = await judge.decide(earlier, text)
+        except asyncio.CancelledError:  # they talked on: judged with what they say next
+            self._unjudged = f'{text} {self._unjudged}'
+            raise
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
                        waking=waking is not None)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
@@ -419,6 +425,13 @@ class HoldMixin:
             return
         if kind == 'hold' and not self.holdbook.on_hold and not self.asleep and self.live is not None:
             await self._start_hold('line', why='words')
+        elif ((kind == 'menu' or (found == 'menu' and self.at_menu))  # after a menu, likely is enough
+                and self.works_menus() and not self.voicemail_heard):
+            self._menu_heard(text)  # Smitline presses the keys itself (phone_menu.py)
+        elif self.at_menu:
+            # Not a menu any more: the voice is heard again. By a person, or when nobody can tell,
+            # from the first thing it said to them.
+            await self._leave_menu(person=found in ('person', None))
 
     def _line_sound(self, loud, now):
         """Each 20 ms of the line while the call is not on hold: sound with no words for a while,
@@ -459,6 +472,7 @@ class HoldMixin:
         if self.asleep or self.live is None or self._hanging_up:
             return False
         self._waking = None
+        await self._leave_menu()  # what the voice said to nobody is dropped
         if reason == 'hold' and self._listener is not None:
             self._tell_listener('listen')
         self._frames.clear()

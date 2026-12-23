@@ -174,6 +174,23 @@ class FakeJudge:
         return answer if isinstance(answer, tuple) else (answer, 0.95)
 
 
+class FakeGuide:
+    """The menu guide (phone_menu.py) without the Responses API: gives the steps a test scripts."""
+
+    def __init__(self):
+        self.steps = []
+        self.asked = []
+
+    async def step(self, instructions, heard):
+        self.asked.append((instructions, heard))
+        step = self.steps.pop(0) if self.steps else {'action': 'wait'}
+        if callable(step):
+            step = await step()
+        if isinstance(step, Exception):
+            raise step
+        return {'keys': '', 'words': '', **step}, {'input': 900, 'cached': 0, 'output': 20}
+
+
 class FakeSummarizer:
     calls = 0
     facts = ()  # what the last call's summary was told besides its transcript
@@ -212,10 +229,12 @@ class PhoneHarness:
             await self.url_ready.wait()
             return PUBLIC
         self.judge = FakeJudge()
+        self.guide = FakeGuide()
         self.line = PhoneLine(public_url=public_url, environ=lambda: self.env,
                               twilio_factory=lambda creds: self.twilio,
                               live_factory=FakeLive, status_grace=0.2,
-                              hold_judge_factory=lambda key, model: self.judge)
+                              hold_judge_factory=lambda key, model: self.judge,
+                              menu_guide_factory=lambda key, model: self.guide)
         self.service = CallService(self.store, hooks=self.hooks, lines={'phone': self.line},
                                    summarizer_factory=lambda owner: FakeSummarizer(), environ={},
                                    shutdown_grace=0.2)
