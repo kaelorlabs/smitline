@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Smitline calls API",
-    "version": "0.3.21",
+    "version": "0.3.23",
     "description": "Start phone calls and meetings from a brief and read structured results. See docs/calls.md.",
     "license": { "name": "Apache-2.0", "identifier": "Apache-2.0" }
   },
@@ -329,9 +329,9 @@
           "maxMinutes": { "type": "integer", "minimum": 1, "maximum": 240, "description": "Phone calls: at most 60 (default 10). Meetings: at most 240 (default 120)." },
           "rehearsal": { "type": "boolean", "description": "Phone only: practice the call on the owner's own phone." },
           "record": { "type": "boolean", "description": "Phone only: record this call. Smitline keeps the recording with the call, each side on its own channel; the assistant says the call is recorded. Download it from /v1/calls/{callId}/recording." },
-          "phoneMenus": { "type": "boolean", "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call, never card numbers, PINs or passwords. See docs/phone.md#phone-menus." },
+          "phoneMenus": { "type": "boolean", "description": "Phone only: whether the assistant may press keys in an automated phone menu (\"press 2 for billing\", \"enter your account number\"). On by default, since any business may answer with one; false makes it end the call politely at a menu instead. It keys in menu choices and numbers the brief gives for this call, never PINs, passwords or card security codes. See docs/phone.md#phone-menus." },
           "maxHoldMinutes": { "type": "integer", "minimum": 1, "maximum": 180, "description": "Phone only: how long the call may wait on hold in all before it gives up (default 60). Time on hold does not count toward maxMinutes; while it waits, the voice is switched off and Smitline listens for someone to start talking. See docs/phone.md#waiting-on-hold." },
-          "connectOwner": { "type": "boolean", "description": "Phone only: once a person picks up after a hold, ring the owner's own phone (SMITLINE_OWNER_PHONE) and connect them when they press 1; if they don't, the assistant carries on. Off by default: the assistant talks with them itself. See docs/phone.md#waiting-on-hold." },
+          "connectOwner": { "type": "boolean", "description": "Phone only: once a person is on the line and agrees to it, ring the owner's own phone (SMITLINE_OWNER_PHONE) and connect them when they press 1; if they don't, the assistant carries on. Off by default: the assistant talks with them itself. See docs/phone.md#waiting-on-hold." },
           "afterHours": { "type": "boolean", "description": "Phone calls, and meetings with a dialIn: call even though it is outside calling hours (default 8 AM to 9 PM) where the number rings. Set it only when the user confirms the person expects a call now, or for a meeting that it is on now and the number is its own." },
           "notify": { "type": "object", "additionalProperties": false, "properties": { "webhookUrl": { "type": "string", "format": "uri" } } },
           "camera": {

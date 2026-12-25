@@ -110,7 +110,8 @@ class AssemblyTests(unittest.TestCase):
         self.assertIn('About Robin: Robin runs a small design studio', notes)
         self.assertIn("Speaking with: Sam, Robin's close friend. Works in product", notes)
         self.assertIn('- The first live calls happened today.', notes)
-        self.assertNotIn('Pricing', notes)          # long details stay with the backend
+        self.assertTrue(notes.endswith('Details:\nPricing: SignalWire about $0.008 a minute plus '
+                                       'GPT-Live $0.05 a minute.'))  # last: cut first when long
         self.assertNotIn('Never discuss money', notes)
         background = backend_background(profile, contact, session, 'Robin')
         self.assertIn('Pricing: SignalWire', background)
@@ -123,6 +124,10 @@ class AssemblyTests(unittest.TestCase):
     def test_notes_are_kept_short(self):
         session = {'summary': 'word ' * 5000}
         self.assertLess(len(voice_notes({}, None, session, 'Robin')), 1800 * 4 + 10)
+        long = {'facts': ['Account number: 4471982'], 'details': 'word ' * 5000}
+        notes = voice_notes({}, None, long, 'Robin')
+        self.assertLess(len(notes), 1800 * 4 + 10)
+        self.assertIn('- Account number: 4471982', notes)  # the facts come before long details
 
 
 class ProfileApiTests(unittest.IsolatedAsyncioTestCase):

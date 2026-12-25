@@ -1,6 +1,6 @@
 """Ringing the owner's own phone and connecting them with the person on the call.
 
-It happens when a person picks up after a hold and the brief says connectOwner, or when the
+It happens when a person is on the line and the brief says connectOwner, or when the
 agent asks (transfer_call_to_me). The owner's phone rings with a short whisper: who has a person
 on the line and why, "press 1 to talk to them now". Meanwhile the voice keeps the person company.
 Pressing 1 connects the owner's leg to Smitline's media gateway, which passes the audio between

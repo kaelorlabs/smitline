@@ -339,6 +339,20 @@ class BackendSteps:
             step['tools'] = tools
         self.steps.append(step)
 
+    def add(self, at, seconds, tokens, *, tools=(), model=None):
+        """A response asked for outside the voice's session (phone_menu.py), as one of the steps.
+        `model`: what gave it, when that is not the backend's model."""
+        if len(self.steps) >= self.LIMIT:
+            return
+        step = {'at': at.isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                'ms': max(0, round(seconds * 1000)), 'status': 'completed'}
+        step.update({key: value for key, value in tokens.items() if value})
+        if tools:
+            step['tools'] = list(tools)
+        if model:
+            step['model'] = model
+        self.steps.append(step)
+
 
 def backend_steps(value):
     """The entries of a backendSteps list that have the shape above, and nothing else of them: a

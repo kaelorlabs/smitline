@@ -5,6 +5,7 @@ their agent added: a name, notes, and whether new calls to the number start with
 earlier calls (autoContext). Kept as JSON next to the owner's profile, like the do-not-call
 list; without a path (tests, hooks that keep no files) it lives in memory.
 """
+from contextlib import nullcontext
 import json
 import threading
 from datetime import datetime, timezone
@@ -59,6 +60,13 @@ class ContactBook:
         number = normalize_phone(number, 'number')
         return next((dict(entry) for entry in self.entries() if entry.get('number') == number), None)
 
+    def _shared(self):
+        """Held against the other call server of this data folder too (servers.py)."""
+        if self.path is None:
+            return nullcontext()
+        from file_lock import file_lock
+        return file_lock(self.path)
+
     def _save(self, entries):
         if self.path is None:
             self._memory = entries
@@ -87,7 +95,7 @@ class ContactBook:
             values['autoContext'] = changes['autoContext']
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         stamp = moment.isoformat(timespec='seconds').replace('+00:00', 'Z')
-        with self._lock:
+        with self._lock, self._shared():
             entries = self.entries()
             current = next((entry for entry in entries if entry.get('number') == number), None)
             entry = dict(current or {'number': number})
@@ -108,7 +116,7 @@ class ContactBook:
     def forget(self, number):
         """Drop what was saved for a number. Its call records stay. True if anything was saved."""
         number = normalize_phone(number, 'number')
-        with self._lock:
+        with self._lock, self._shared():
             entries = self.entries()
             kept = [entry for entry in entries if entry.get('number') != number]
             if len(kept) == len(entries):

@@ -166,12 +166,39 @@ class FakeJudge:
     def __init__(self):
         self.kinds = []
         self.asked = []
+        self.earlier = []  # what was said before each
+        self.connects = []
+        self.also = {}
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
 
-    async def decide(self, earlier, latest):
+    async def decide(self, earlier, latest, also=()):
         self.asked.append(latest)
+        self.earlier.append(list(earlier))
+        # Whether the owner may come on (connect_question): yes, unless a test scripts otherwise.
+        self.also = {q['name']: (self.connects.pop(0) if self.connects else ('yes', 0.95)) for q in also}
         answer = self.kinds.pop(0) if self.kinds else 'other'
         return answer if isinstance(answer, tuple) else (answer, 0.95)
+
+
+class FakeGuide:
+    """The menu guide (phone_menu.py) without the Responses API: gives the steps a test scripts."""
+
+    def __init__(self):
+        self.steps = []
+        self.asked = []
+        self.people = ()  # words it takes for a person's, whatever the script says
+
+    async def step(self, instructions, heard):
+        if self.people and heard.endswith(tuple(self.people)):
+            return ({'action': 'person', 'keys': '', 'words': ''},
+                    {'input': 900, 'cached': 0, 'output': 20})
+        self.asked.append((instructions, heard))
+        step = self.steps.pop(0) if self.steps else {'action': 'wait'}
+        if callable(step):
+            step = await step()
+        if isinstance(step, Exception):
+            raise step
+        return {'keys': '', 'words': '', **step}, {'input': 900, 'cached': 0, 'output': 20}
 
 
 class FakeSummarizer:
@@ -212,10 +239,12 @@ class PhoneHarness:
             await self.url_ready.wait()
             return PUBLIC
         self.judge = FakeJudge()
+        self.guide = FakeGuide()
         self.line = PhoneLine(public_url=public_url, environ=lambda: self.env,
                               twilio_factory=lambda creds: self.twilio,
                               live_factory=FakeLive, status_grace=0.2,
-                              hold_judge_factory=lambda key, model: self.judge)
+                              hold_judge_factory=lambda key, model: self.judge,
+                              menu_guide_factory=lambda key, model: self.guide)
         self.service = CallService(self.store, hooks=self.hooks, lines={'phone': self.line},
                                    summarizer_factory=lambda owner: FakeSummarizer(), environ={},
                                    shutdown_grace=0.2)
@@ -571,7 +600,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         notes = config['input'][0]['content'][0]['text']
         self.assertIn('Smitline lets agents make calls.', notes)
         self.assertIn("Speaking with: Sam, Robin's close friend", notes)
-        self.assertNotIn('Pricing', notes)
+        self.assertIn('Pricing: about 6 cents a minute.', notes)  # details too, while they fit
         instructions = config['instructions']
         self.assertIn("You are calling Sam, Robin's close friend. Greet a person by their first name, "
                       'and a business or an office with a plain hello', instructions)
@@ -717,6 +746,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
             record, session = await self.h.dial()
             ws, live, task = await self.h.connect(record, session)
             live.push({'type': 'session.started', 'session': {}})
+            session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
             self.hear(ws, [QUIET] * 25)
             live.push(self.delta(self.SPEECH_OUT, 1.0))
             await until(lambda: session.pacer.unplayed_seconds() > 0.5)
@@ -769,6 +799,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         record, session = await self.h.dial()
         ws, live, task = await self.h.connect(record, session)
         live.push({'type': 'session.started', 'session': {}})
+        session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
         self.hear(ws, [QUIET] * 25)
         # 2.4 s of speech arrive at once, so most of it is still unheard when they cut in.
         live.push(self.delta(self.SPEECH_OUT, 2.4))
@@ -825,6 +856,7 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         record, session = await self.h.dial()
         ws, live, task = await self.h.connect(record, session)
         live.push({'type': 'session.started', 'session': {}})
+        session._listened_first = True  # past the opening, where the line has the floor (phone_menu.py)
         self.hear(ws, [QUIET] * 25)
         live.push(self.delta(self.SPEECH_OUT, 2.4))
         live.push(self.delta(self.SILENCE_OUT, 0.2))
@@ -1506,7 +1538,11 @@ class TunnelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(configured_url({'SMITLINE_PUBLIC_URL': 'https://calls.example.com/'}),
                          'https://calls.example.com')
         self.assertIsNone(configured_url({}))
-        for bad in ('http://calls.example.com', 'https://calls.example.com/path'):
+        # One address for two call servers: the proxy in front takes the path off.
+        self.assertEqual(configured_url({'SMITLINE_PUBLIC_URL': 'https://calls.example.com/s/blue/'}),
+                         'https://calls.example.com/s/blue')
+        for bad in ('http://calls.example.com', 'https://calls.example.com/a?b=c', 'https://calls.example.com/../x',
+                    'https://calls.example.com//x', 'https://calls.example.com/a#b'):
             with self.assertRaises(TunnelError):
                 configured_url({'SMITLINE_PUBLIC_URL': bad})
 
