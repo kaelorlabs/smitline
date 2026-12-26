@@ -29,6 +29,7 @@ from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
 from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
+from phone_reply import ReplyMixin
 from phone_prompts import (
     DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, ai_reminder, delegation_config, disclosure_reminder, goodbye_cue,
     contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
@@ -89,8 +90,10 @@ DRAIN_TIMEOUT = 8.0
 OPENING_DELAY = 1.5
 # The voice's words become a line of the transcript once no more have come for this long. Before,
 # they waited for the other side's next words, so an agent following the call live saw what the
-# voice said seconds late, or only after the answer to it.
+# voice said seconds late, or only after the answer to it. The other side's words wait no longer
+# either: they used to wait for the voice's answer, so when none came nobody saw what was said.
 AGENT_LINE_QUIET = 1.5
+OTHER_LINE_QUIET = 1.5
 # First words longer than a hello (a call screener, a voicemail greeting) have finished only
 # after this much quiet, not the detector's usual 450 ms; that waits out their pauses.
 OPENING_LONG_WORDS_MS = 1500
@@ -170,7 +173,8 @@ class UtteranceJoiner:
         del self.parts[keep:], self.starts[keep:]
 
     def flush(self):
-        text = ''.join(self.parts).strip()
+        # A sentence's full stop can arrive after its line was written: no line starts with one.
+        text = ''.join(self.parts).lstrip(' \t\n.,;:!?').rstrip()
         speaker = self.speaker
         self.parts, self.starts = [], []
         return [(speaker, ' '.join(text.split()))] if text else []
@@ -497,7 +501,7 @@ def voicemail_max_seconds(env):
     return seconds if math.isfinite(seconds) and seconds >= 0 else VOICEMAIL_MAX_SECONDS
 
 
-class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
+class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
     """One phone call bridged to GPT-Live. Its audio passes through here, so it can wait on hold
     with the voice switched off (phone_hold.py) and connect the owner's phone (phone_owner.py)."""
 
@@ -536,7 +540,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.live = None
         self.pacer = None
         self.joiner = UtteranceJoiner()
-        self._agent_line = None  # writes the voice's line once it has finished (_write_agent_line)
+        self._line_task = None  # writes the last line once who said it has finished (_write_line)
         self.connected = asyncio.Event()
         self.finished = asyncio.Event()
         self.canceled = False
@@ -561,12 +565,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self.heard_other = asyncio.Event()
         self.last_output_at = None
         self._other_spoke_at = None
-        self._awaiting_reply_since = None
         self._speech_out_at = None  # when GPT-Live last sent speech (not its streamed silence)
         self._yield_watch = None
         self._hangup_yields = 0
-        self.stats = {'interruptionsFollowed': 0, 'talkedOver': 0, 'hangupsYielded': 0,
-                      'responseDelaysMs': []}
+        self.stats = {'interruptionsFollowed': 0, 'talkedOver': 0, 'hangupsYielded': 0}
         self.detector = SpeechDetector()
         self._hello_heard = asyncio.Event()  # they finished their first words (heard locally)
         self._trace = None  # SMITLINE_AUDIO_TRACE=1: timing of audio events, for diagnosis
@@ -615,6 +617,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self._init_hold()
         self._init_menu()
         self._init_owner()
+        self._init_reply()
 
     # Configuration -------------------------------------------------------
 
@@ -757,6 +760,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                 await self._retire_voice()
         finally:
             self.stream_ended_at = time.monotonic()
+            self._reply_never_came(self.stream_ended_at)
             if self.holdbook.on_hold:
                 self._end_hold('call_ended')  # it ended on hold: the record says how long
             self.tap.close()
@@ -964,9 +968,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             # While they talk (or a TV does), each stretch of the model's speech is watched.
             self._maybe_follow_yield(now)
         elif change == 'end' and self.detector.last_speech_ms >= TURN_MIN_MS:
-            # The reply delay runs from their last word, not from when the quiet after it
-            # was long enough to call the turn over.
-            self._awaiting_reply_since = now - self.detector.end_ms / 1000
+            self._they_finished(now - self.detector.end_ms / 1000)  # timed from there (phone_reply.py)
 
     # GPT-Live side -------------------------------------------------------
 
@@ -986,7 +988,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             return
         now = time.monotonic()
         self.last_output_at = now
-        if _is_speech(event.get('delta') or ''):
+        speech = _is_speech(event.get('delta') or '')
+        if speech:
             # GPT-Live streams silence between turns: only its speech keeps a call from going quiet.
             self.last_activity = now
             self._speech_out_at = now
@@ -996,9 +999,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
         self._note('delta', bytes=len(event.get('delta') or '') * 3 // 4)
         if self.keying:
             return  # keys are playing: nothing is said over them
-        if self._awaiting_reply_since is not None:
-            self.stats['responseDelaysMs'].append(int((now - self._awaiting_reply_since) * 1000))
-            self._awaiting_reply_since = None
+        if speech:
+            self._voice_replied(now)
         if self.pacer is not None:
             if self._opening_out is not None:
                 self._opening_out += len(event['delta']) * 3 // 4 / 8000
@@ -1221,6 +1223,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             self._other_spoke_at = now
             self._heard_words(delta, now)  # a hold queue or a person? (phone_hold.py)
             self._remind_opening()  # they cut in: had it said that it is an AI?
+            self._answer_soon()  # and does the voice answer them? (phone_reply.py)
         if source == 'agent':
             if self._opening_ms is None:
                 self._opening_ms = event.get('start_ms')
@@ -1261,19 +1264,20 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
                 self._agent_turn = delta if source == 'agent' else ''
         if source == 'agent' and self.joiner.speaker == 'agent':
             self._check_disclosure(self._agent_turn)
-            if self._agent_line is not None and not self._agent_line.done():
-                self._agent_line.cancel()
-            self._agent_line = self._spawn(self._write_agent_line())
+        if self._line_task is not None and not self._line_task.done():
+            self._line_task.cancel()
+        self._line_task = self._spawn(self._write_line(source))
 
-    async def _write_agent_line(self):
-        """The voice has said no more for a while: what it said is a line of the transcript now."""
-        await asyncio.sleep(AGENT_LINE_QUIET)
-        if self.joiner.speaker != 'agent':
+    async def _write_line(self, source):
+        """`source` has said no more for a while: what it said is a line of the transcript now."""
+        await asyncio.sleep(AGENT_LINE_QUIET if source == 'agent' else OTHER_LINE_QUIET)
+        if self.joiner.speaker != source:
             return
         for speaker, text in self.joiner.flush():
             self.ctx.add_transcript(speaker, text)
-            self._check_disclosure(text)
-            self._agent_turn = ''
+            if speaker == 'agent':
+                self._check_disclosure(text)
+                self._agent_turn = ''
         self.joiner.last_end = None  # what it says next is a new line, whatever its timing says
 
     def _maybe_follow_yield(self, heard_at):
@@ -1330,8 +1334,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin):
             stats['stretch'] = dict(self.pacer.stretch)
             # The provider's clock against this computer's; far from 1 means a drifting clock.
             stats['clockRate'] = round(self.provider_clock.rate, 4)
-        if self.stats['responseDelaysMs']:
-            stats['replyDelayMs'] = spread(self.stats['responseDelaysMs'])
+        if self._reply_times:
+            stats['replyDelayMs'] = spread(self._reply_times)
+        if self._cues:
+            stats['repliesCued'] = self._cues
         return stats
 
     def _check_disclosure(self, text):
