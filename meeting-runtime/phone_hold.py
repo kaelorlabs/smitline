@@ -443,6 +443,7 @@ class HoldMixin:
             raise
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
                        waking=waking is not None)
+        self._line_kind = (found, confidence, time.monotonic())  # (phone_reply.py)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
         # Once a machine is on the line, what it says is a machine's until it is surely a person's: a
         # menu's options, a voice bot, the announcements while the call waits for someone.

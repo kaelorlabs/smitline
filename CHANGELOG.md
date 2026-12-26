@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Someone who has finished talking gets an answer.** The voice model decides when to speak, and now and then decided not to: on a real call a person said something it could make nothing of, and it was silent for 12 seconds, until they hung up. In simulated calls with the same words about half went that way. Now, when a person has finished and the voice has made no sound for about 2 seconds, Smitline tells it to answer or to ask again. Someone who is thinking or asked for a moment is left alone, and so are menus, holds, voicemails and goodbyes.
+- **The opening ends with a question.** It said who was calling and why, then waited, which left people nothing to answer. It now asks what the call is for in the same turn, after saying it is an AI. Calls with `connectOwner` open as before.
+- **What the other person said is in the transcript once they have said it.** Their words became a line only when the voice answered, so an agent following the call live could not see, or help with, a question that was left hanging.
+- **`replyDelayMs` is the real delay.** The silence the voice model streams between turns counted as its reply, so every call reported about half a second. Only its speech counts now. A reply that takes 5 seconds or more, or never comes, is a `call.slow_reply` event and a warning in the log.
+
 ## 0.3.23 — 2026-12-23
 
 - **A new version can start while the old one finishes its calls.** Two daemons can now share one data folder on one computer, each with a name (`SMITLINE_SERVER_NAME`, such as `blue` and `green`). Each keeps its own calls and meetings: a daemon that starts no longer closes, or takes over, those the other one runs, and picks up only what a server that is gone left behind. Whatever is asked about a call at one of them (`get_call`, `wait_for_call`, instructions, a recording, listening in) is passed on to the one running it, so an app keeps one address. A `start_call` sent again to the new server still dials nobody twice, and limits count both. `POST /v1/daemon/retire` (this computer's token only) says when a server has no calls left and takes no more. Without a name nothing changes.

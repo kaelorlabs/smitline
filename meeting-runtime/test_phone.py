@@ -170,6 +170,12 @@ class FakeJudge:
         self.connects = []
         self.also = {}
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
+        self.whose = 'assistant'  # whose turn it is once the line is quiet (phone_reply.py)
+        self.turns = []  # what was asked about, and who had spoken before it
+
+    async def whose_turn(self, earlier, latest):
+        self.turns.append((latest, earlier[-1][0] if earlier else None))
+        return self.whose
 
     async def decide(self, earlier, latest, also=()):
         self.asked.append(latest)

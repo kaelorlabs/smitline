@@ -133,6 +133,16 @@ GREETING = ('Greet a person by their first name, and a business or an office wit
             "name is not a person's name.")
 
 
+def opening_question(brief):
+    """The opening ends with what the call is for, as a question. It used to stop after saying who was
+    calling, which left people nothing to answer: one said something the voice could make nothing of,
+    and both waited (2026-12-25). With connectOwner the question is whether the owner may come on."""
+    if brief.connect_owner:
+        return ''
+    return ('When you are calling to find something out or to ask for something, end the opening with '
+            'that, as one short question, so they know what to answer. ')
+
+
 def _who_line(brief, contact, *, inbound):
     if not contact:
         return ''
@@ -272,7 +282,8 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
              'for, in a few words what it is about, and that you are their AI assistant, for '
              f'example: "{opening_line(brief)} ... '
              f'{disclosure_line(brief)}." with the reason in place of the dots. Keep it relaxed '
-             'rather than formal. Then stop, let them answer, and carry on the conversation.')
+             f'rather than formal. {opening_question(brief)}Then stop, let them answer, and carry on '
+             'the conversation.')
     if inbound:
         opening = (f'You are answering a phone call as the AI assistant of {who}. '
                    f'Start by saying: "Hi, you have reached {who}\'s AI assistant." '
@@ -481,7 +492,8 @@ def opening_cue(brief, *, inbound=False, name=None, recording=False, calling_own
     told = ', '.join(told[:-1]) + f', and {told[-1]}'
     return ('The call just connected. Say only a short, relaxed hello that says you are calling on '
             f'behalf of {who}, {told}, like "{opening_line(brief)} ... '
-            f'{disclosure_line(brief)}." {GREETING} Then stop and wait for them to answer. If an automated '
+            f'{disclosure_line(brief)}." {GREETING} {opening_question(brief)}Then stop and wait for them '
+            'to answer. If an automated '
             'assistant or voicemail greeting is still talking, let it finish first.'
             + (' If it is an automated phone menu, do not say hello: listen to its options.'
                if brief.phone_menus else '')
