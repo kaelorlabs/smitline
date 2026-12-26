@@ -12,6 +12,7 @@ import logging
 import time
 
 import ops_log
+from meeting_lifecycle import only_closing
 
 log = logging.getLogger('smitline.calls')
 
@@ -85,11 +86,13 @@ class ReplyMixin:
 
     def _quiet_is_right(self):
         """Whether the voice has a reason to say nothing: no person is waiting for it to talk."""
-        saying_bye = self._goodbye_watch is not None and not self._goodbye_watch.done()
+        # After its goodbye, thanks or a bye need no answer. Anything else carries the call on.
+        saying_bye = (self._goodbye_watch is not None and not self._goodbye_watch.done()
+                      and only_closing(self._said_after_goodbye))
         return bool(
             not self.answers_all or self.asleep or self._hanging_up
             or self._pending_hangup is not None or saying_bye or self.keying
-            or self.at_menu or self._machine_on or self.voicemail_heard
+            or (self.at_menu and not self._opening_cut) or self._machine_on or self.voicemail_heard
             or self.holdbook.on_hold or self._waking is not None
             or (self.owner_leg or {}).get('state') in ('ringing', 'answering', 'connected')
             or self._connect == 'agreed')
@@ -122,11 +125,14 @@ class ReplyMixin:
                 since = max(self._awaiting_reply_since or 0.0, heard - WORDS_LAG)
                 if self._speech_out_at is not None and self._speech_out_at >= since:
                     return  # it answers
-                quiet = now - since
+                # They talked over the hello: a new one is seen to first (phone_menu.py), and the voice
+                # gets as long from when it was last asked for that.
+                hello = self._opening_cut or self._hello_coming()
+                quiet = now - max(since, self._hello_asked_at)
                 talking = self.detector.speaking and now - heard < 2 * ANSWER_DUE_SECONDS
                 judging = bool(self._unjudged) or (self._judge_timer is not None
                                                    and not self._judge_timer.done())
-                if not talking and not judging:
+                if not talking and not judging and not hello:
                     if turn is None and quiet >= ANSWER_DUE_SECONDS - TURN_CHECK_AHEAD:
                         turn = self._spawn(self._whose_turn())
                     asked = turn is not None and turn.done()
@@ -148,5 +154,5 @@ class ReplyMixin:
                 self._awaiting_reply_since = None
                 return  # a recording: it is not waiting for anyone
         self._cues += 1
-        self.ctx.event('call.reply_cued', waitedMs=int(quiet * 1000))
+        self.ctx.event('call.reply_cued', waitedMs=int((now - since) * 1000))
         await self.live.append('session.instructions.append', answer_cue(inbound=self.inbound))

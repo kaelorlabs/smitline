@@ -1321,6 +1321,78 @@ class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Robin', said)
         await self.end(ws, task)
 
+    def says_the_hello(self, ws, live, *more):
+        """The whole hello, a word at a time with its timing, 0.1 s each; then `more`."""
+        words = [' ' + word for word in self.HELLO.split()] + [' ' + word for word in more]
+        for n, word in enumerate(words):
+            self.says(live, self.OLD, word, seconds=0.1, start_ms=1000 + 100 * n)
+
+    async def test_who_answers_the_question_early_does_not_hear_the_hello_again(self):
+        # The hello ends with what the call is for (opening_question): people answer before it is over.
+        record, session, ws, live, task = await self.call()
+        self.stops(ws)
+        self.says_the_hello(ws, live, *'Do you have one free tonight at seven or at half past seven for four people?'.split())
+        await until(lambda: self.heard(ws, self.OLD) > 1)
+        await until(lambda: session._opening_out - session.pacer.unplayed_seconds() > 1.6)  # the AI part too
+        self.talks(ws, 0.6)
+        await asyncio.sleep(0.4)
+        self.assertEqual((self.events(record, 'call.listening_first'), self.told(live)), ([], []))
+        self.assertFalse(session.at_menu)
+        self.assertTrue(session.disclosed.is_set())
+        await self.end(ws, task)
+
+    async def test_who_talks_before_the_ai_part_has_been_played_still_does(self):
+        record, session, ws, live, task = await self.call()
+        self.stops(ws)
+        self.says_the_hello(ws, live, 'Are', 'you', 'open?')     # all of it is written down at once
+        await until(lambda: self.heard(ws, self.OLD) > 0.4)      # but little of it has been played
+        self.talks(ws, 0.6)
+        await until(lambda: self.events(record, 'call.listening_first'))
+        await until(lambda: self.told(live))
+        await self.end(ws, task)
+
+    async def test_the_new_hello_ends_with_the_question_too(self):
+        record, session, ws, live, task = await self.talked_over()
+        self.assertIn('end the opening with that, as one short question', self.told(live)[0])
+        await self.end(ws, task)
+        from phone_prompts import whole_hello
+        self.assertNotIn('question', whole_hello(CallBrief.from_dict(brief(connectOwner=True))))  # which asks for the owner
+        self.assertNotIn('question', whole_hello(CallBrief.from_dict(brief()), calling_owner=True))
+
+    def cued(self, live):
+        from phone_reply import answer_cue
+        return [c for k, c in live.appends if c == answer_cue()]
+
+    async def test_a_new_hello_and_an_answer_are_not_asked_for_at_once(self):
+        # The voice says nothing at all: it is asked for its hello, and only later for an answer.
+        with (unittest.mock.patch.multiple('phone_menu', LISTEN_FIRST_QUIET=0.6, HELLO_LATE=0.8),
+              unittest.mock.patch.multiple('phone_reply', ANSWER_DUE_SECONDS=0.5, TURN_CHECK_AHEAD=0.2,
+                                           WORDS_LAG=0.05)):
+            record, session, ws, live, task = await self.talked_over()
+            await asyncio.sleep(0.2)
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            await until(lambda: len(self.asked(live)) == 2, 4)
+            self.assertEqual(self.cued(live), [])
+            await until(lambda: self.cued(live), 2)
+            await asyncio.sleep(0.8)
+            self.assertEqual((len(self.asked(live)), len(self.cued(live))), (2, 1))
+            await self.end(ws, task)
+
+    async def test_a_new_hello_is_the_answer_to_who_talked_over_the_old_one(self):
+        with unittest.mock.patch.multiple('phone_reply', ANSWER_DUE_SECONDS=0.5, TURN_CHECK_AHEAD=0.2,
+                                          WORDS_LAG=0.05):
+            record, session, ws, live, task = await self.talked_over()
+            self.stops(ws)
+            self.hears(live, 'Bella Napoli, hello?', 'person')
+            await self.new_hello(live)
+            await until(lambda: self.heard(ws, self.NEW) >= 0.4 - 1e-6)
+            await asyncio.sleep(1.0)
+            self.assertEqual((self.cued(live), self.asked(live)), ([], []))
+            await self.end(ws, task)
+            done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+            self.assertIn('replyDelayMs', done['usage']['audio'])  # and its delay was measured
+
     async def test_at_a_voicemail_the_voice_leaves_its_message(self):
         record, session, ws, live, task = await self.talked_over(talk=2.0)
         self.stops(ws)

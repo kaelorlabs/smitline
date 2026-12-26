@@ -168,9 +168,13 @@ class UtteranceJoiner:
 
     def drop_from(self, ms):
         """Take back the parts that start at `ms` or later: they were never heard."""
+        keep = len(self.parts_before(ms))
+        del self.parts[keep:], self.starts[keep:]
+
+    def parts_before(self, ms):
         keep = next((i for i, start in enumerate(self.starts) if start is not None and start >= ms),
                     len(self.parts))
-        del self.parts[keep:], self.starts[keep:]
+        return self.parts[:keep]
 
     def flush(self):
         # A sentence's full stop can arrive after its line was written: no line starts with one.
@@ -559,6 +563,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
         self.greet_name = None  # the owner's first name for the hello, on a call to their own phone
         self.other_name = None  # the other side's full name, when the profile or brief knows it
         self._agent_said = ''  # everything the agent has said (not a hello that was talked over)
+        self._agent_written = 0  # how much of it was a line of the transcript when it went quiet
         self._opening_ms = None  # when its hello began, in the transcript's time
         self._opening_out = None  # seconds of audio since then: queued, or played
         self._agent_turn = ''  # what it has said in its current turn
@@ -1278,6 +1283,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
             if speaker == 'agent':
                 self._check_disclosure(text)
                 self._agent_turn = ''
+                self._agent_written = len(self._agent_said)
         self.joiner.last_end = None  # what it says next is a new line, whatever its timing says
 
     def _maybe_follow_yield(self, heard_at):

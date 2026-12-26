@@ -148,6 +148,14 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cues(), [])
         await self.end()
 
+    async def test_who_carries_on_after_the_goodbye_is_answered(self):
+        await self.call()
+        self.says('Thank you, goodbye!')
+        await asyncio.sleep(0.1)
+        self.hears('Wait, one more thing: which name was it?')
+        await until(self.cues, 2)
+        await self.end()
+
     async def test_people_in_a_meeting_talk_to_each_other(self):
         from dial_in import DialInSession
         self.assertFalse(DialInSession.answers_all)

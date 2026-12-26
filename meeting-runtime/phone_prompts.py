@@ -228,7 +228,8 @@ def whole_hello(brief, *, name=None, recording=False, calling_owner=False):
                 'that you are their AI assistant']
     if recording:
         told.append('that the call is recorded')
-    return ', '.join(told[:-1]) + f'{"," if len(told) > 2 else ""} and {told[-1]}.'
+    hello = ', '.join(told[:-1]) + f'{"," if len(told) > 2 else ""} and {told[-1]}.'
+    return hello if calling_owner else f'{hello} {opening_question(brief)}'.strip()
 
 
 def talked_over_note(brief, **hello):

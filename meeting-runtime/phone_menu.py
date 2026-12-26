@@ -263,6 +263,8 @@ class MenuMixin:
         self._new_hello_at = math.inf  # when the new one began
         self._person_there = 0.0    # when a person was judged to be there, while it is stopped
         self._opened_again_at = 0.0
+        self._hello_guard = None    # sees to it that the new hello comes (_listen_first_guard)
+        self._hello_asked_at = 0.0  # when the voice was last asked for it
         self._line_began = 0.0      # when the line last started talking, and stopped
         self._line_quiet_at = 0.0
         self._menu_told_to_say = ('', 0.0)  # the last answer the voice was told to say, and when
@@ -354,6 +356,7 @@ class MenuMixin:
                 self._opened_again_at = time.monotonic()
         if seconds > MENU_HELD_SECONDS or (cut and not seconds):
             from phone_prompts import after_menu_cue
+            self._hello_asked_at = time.monotonic()
             await self.live.append('session.commentary.append',
                                    after_menu_cue(self.brief, cut=cut, **self._hello()))
             return
@@ -381,7 +384,8 @@ class MenuMixin:
                  and time.monotonic() - begun < HELLO_START)
         if (not (first or again) or self.at_menu
                 or not self.works_menus() or self.asleep or self.holdbook.on_hold or self.keying
-                or self._hanging_up or self.pacer is None or not self.pacer.speech_pending()):
+                or self._hanging_up or self.pacer is None or not self.pacer.speech_pending()
+                or self._hello_was_heard()):
             return
         self._listened_first = self.at_menu = True
         self._person_on = False
@@ -391,7 +395,25 @@ class MenuMixin:
         self._spawn(self._twilio_send({'event': 'clear'}))
         self.ctx.event('call.listening_first')
         self._drop_hello()
-        self._spawn(self._listen_first_guard())
+        self._hello_guard = self._spawn(self._listen_first_guard())
+
+    def _hello_was_heard(self):
+        """Whether who is calling, and that it is an AI, had been played when the line started talking.
+        What is left of the hello is its question, and who talks now is answering it: to hear it all
+        again would be odd, so stopping for them is the voice model's to decide."""
+        from phone_prompts import discloses
+        if self.joiner.speaker != 'agent' or None in (self._opening_out, self._opening_ms):
+            return False
+        played = (self._opening_out - self.pacer.unplayed_seconds()
+                  - (time.monotonic() - self._line_began))
+        # What is a line of the transcript by now was said a while ago, so it has been played.
+        said = self._agent_said[:self._agent_written] + ''.join(
+            self.joiner.parts_before(self._opening_ms + 1000 * played))
+        return discloses(said, self.brief.on_behalf_of)
+
+    def _hello_coming(self):
+        """A new hello is due after one that was talked over, and is seen to (_listen_first_guard)."""
+        return self._hello_guard is not None and not self._hello_guard.done()
 
     def _drop_hello(self):
         """Nobody hears the rest of what the voice is saying. It cannot be stopped in the middle of a
@@ -421,6 +443,7 @@ class MenuMixin:
         for speaker, said in self.joiner.flush():
             self.ctx.add_transcript(speaker, said)
         self._agent_said = self._agent_turn = self._agent_latest = ''
+        self._agent_written = 0
         self._unanswered = 0
         self._over_voice = self._cut_in = False  # a whole new hello follows
         if not self.calling_owner:
@@ -483,6 +506,7 @@ class MenuMixin:
                         or names(self._agent_said, self.brief.on_behalf_of))):
             if (not self._agent_speaking() and not self._other_speaking() and time.monotonic() - max(
                     self._opened_again_at, self._speech_out_at or 0.0, self._line_quiet_at) >= HELLO_LATE):
+                self._hello_asked_at = time.monotonic()
                 await self.live.append('session.commentary.append',
                                        after_menu_cue(self.brief, cut=True, **self._hello()))
                 return
