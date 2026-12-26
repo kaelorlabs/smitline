@@ -283,6 +283,8 @@ class DialInSession(PhoneSession):
     voicemail_possible = False
     # A meeting is never put on hold, and the owner joins it themselves (phone_hold.py).
     hold_possible = False
+    # People in a meeting talk to each other: saying nothing is often right (phone_reply.py).
+    answers_all = False
     relays_audio = False
 
     def __init__(self, line, ctx, **kwargs):
