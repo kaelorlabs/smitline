@@ -1,6 +1,7 @@
 """Calls: accept a brief, run it on a line (phone or meeting), and publish the result."""
 import asyncio
 import collections
+import contextlib
 import dataclasses
 from datetime import datetime
 import logging
@@ -28,7 +29,9 @@ from call_requests import (
     clean_block, done_note, late_note, reply_note, retell_note, status_note, told,
 )
 from call_store import TERMINAL, CallNotFound, new_call_id
+from file_lock import file_lock
 import ops_log
+from servers import OpenCalls, Servers
 
 
 MAX_WAIT_SECONDS = 300
@@ -44,6 +47,8 @@ ROOM_EXTRA_MINUTES = 15
 # on the call are as fast as before. Only stepping in on what was said (send_call_instruction)
 # comes up to 12 seconds later, and with canDo the voice passes on what it cannot answer anyway.
 LIVE_SETTLE_SECONDS = 12.0
+# How often a wait looks for requests on the owner's calls on the other call server (servers.py).
+LOOK_ELSEWHERE_SECONDS = 3.0
 # What was said: gathered for LIVE_SETTLE_SECONDS before a live wait answers.
 TALK_EVENTS = frozenset({'call.transcript'})
 # A request from the call wakes a live wait at once, without gathering talk.
@@ -310,8 +315,11 @@ class CallService:
     def __init__(self, store, *, hooks, lines, summarizer_factory=None, environ=None,
                  price_check_delays=PRICE_CHECK_DELAYS, shutdown_grace=SHUTDOWN_GRACE,
                  follow_grace=FOLLOW_GRACE, pickup_seconds=PICKUP_SECONDS, clock=time.monotonic,
-                 retell_after=RETELL_AFTER, retell_grace=RETELL_GRACE):
+                 retell_after=RETELL_AFTER, retell_grace=RETELL_GRACE, servers=None):
         self.store = store
+        # The other call server of this data folder, while there is one (servers.py).
+        self.servers = servers or Servers(store.root.parent / 'servers')
+        self.retiring = False
         self.retell_after = retell_after
         self.retell_grace = retell_grace
         self.follow_grace = follow_grace
@@ -331,7 +339,7 @@ class CallService:
         self._environ = environ
         self._summarizer_factory = summarizer_factory or self._default_summarizer
         self.shutdown_grace = shutdown_grace
-        self._contexts = {}
+        self._contexts = OpenCalls(self.servers)
         # Outbound calls being set up: (owner, destination) -> an event set once the request that
         # got there first has its call or its refusal (_create).
         self._starting = {}
@@ -544,11 +552,13 @@ class CallService:
         A meeting call is the exception: its meeting runs in its own container, which a daemon
         that stopped without ending it (a crash, a forced restart) leaves running, and the meeting
         supervisor adopts it at startup. Such calls wait for resume_meetings(), which follows the
-        ones still running and closes the rest."""
+        ones still running and closes the rest. Calls the other call server runs (servers.py) are
+        its own."""
         self._reconciled = True
         closed = []
         for record in self.store.list(limit=1000):
-            if record['status'] in TERMINAL or record['id'] in self._contexts:
+            if record['status'] in TERMINAL or record['id'] in self._contexts \
+                    or self.servers.holder(record['id']):
                 continue
             if self._may_resume(record):
                 if record['id'] not in self._resumable:
@@ -660,8 +670,9 @@ class CallService:
                             f'{brief.channel} calls are not available on this installation')
         # One unfinished call per owner to a number or in a meeting. The rule is here because every
         # start_call of an installation comes to this one daemon, also in a hosted service, which
-        # may run several gateways and API servers but keeps its calls in one daemon; and only the
-        # daemon knows when a call has ended. It comes before the hooks' checks, so a repeat is never
+        # may run several gateways and API servers but keeps its calls in one daemon (while a new
+        # version takes over, two that see each other's calls: servers.py); and only the daemon
+        # knows when a call has ended. It comes before the hooks' checks, so a repeat is never
         # counted, charged, or refused for the limit the call it repeats has used up.
         destinations = destinations_of(brief)
         clock = asyncio.get_running_loop().time
@@ -690,9 +701,24 @@ class CallService:
                 raise CallError(503, 'call_start_failed', still_being_set_up(brief)) from None
         done = asyncio.Event()
         self._starting.update({(owner, name): done for name in destinations})
+        turn = None
         try:
+            turn = await self.servers.start_turn(owner, max(0.0, patience - clock()))
+            if turn is None:
+                raise CallError(503, 'call_start_failed', still_being_set_up(brief))
+            if self.retiring:
+                raise CallError(503, 'server_unavailable', 'This call server is being replaced. Try again in a moment.')
+            under_way, repeat = self._under_way_elsewhere(owner, brief, payload)
+            if repeat:
+                return dict(with_cost(under_way, self.environ), alreadyStarted=True,
+                            notice=already_started(brief))
+            if under_way is not None:
+                raise CallError(409, CALL_IN_PROGRESS, in_the_way(under_way),
+                                callId=under_way['id'], callStatus=under_way['status'])
             return await self._start(owner, brief, line, corrected, destinations)
         finally:
+            if turn is not None:
+                turn()
             for name in destinations:
                 del self._starting[owner, name]
             done.set()
@@ -704,12 +730,34 @@ class CallService:
         restart has neither, and so no number stays blocked by a call nobody will finish. Incoming
         calls, and calls of other owners, are never looked at."""
         destinations = destinations_of(brief)
+        return self._matching(brief, payload, [
+            call_id for call_id, context in list(self._contexts.items())
+            if context.owner == owner and call_id in self._call_tasks
+            and context.destinations & destinations])
+
+    def _under_way_elsewhere(self, owner, brief, payload):
+        """_under_way for the calls the other call server runs (servers.py)."""
+        destinations = destinations_of(brief)
+        found = []
+        for call_id in self.servers.elsewhere(owner):
+            try:
+                record = self.store.get(call_id)
+                named = destinations_of(CallBrief.from_dict(record['brief'], environ=self.settings(owner)))
+            except (CallNotFound, KeyError, ValueError):
+                continue
+            if record.get('direction') == 'inbound':
+                continue
+            if self._opened_its_room(call_id):
+                named |= destinations_of(dataclasses.replace(
+                    CallBrief.from_dict(record['brief'], environ=self.settings(owner)), to=NEW_ROOM))
+            if named & destinations:
+                found.append(call_id)
+        return self._matching(brief, payload, found)
+
+    def _matching(self, brief, payload, call_ids):
         minutes_given = isinstance(payload, dict) and payload.get('maxMinutes') not in (None, '')
         other = None
-        for call_id, context in list(self._contexts.items()):
-            if (context.owner != owner or call_id not in self._call_tasks
-                    or not context.destinations & destinations):
-                continue
+        for call_id in call_ids:
             try:
                 record = self.store.get(call_id)
             except CallNotFound:
@@ -799,6 +847,8 @@ class CallService:
         if carried:
             # Exactly what this call knew of earlier calls, for the console and the result.
             record['carried'] = list(carried)
+        # Before its record is there to see: the other call server never takes it for one left behind.
+        self.servers.hold(record['id'], owner)
         self.store.create(record)
         self._event(record['id'], 'call.created', channel=brief.channel, direction=direction)
         for correction in corrected:
@@ -835,6 +885,18 @@ class CallService:
     def _refuse(self, call_id, code, message):
         self.store.update(call_id, error=message)
         self._set_status(call_id, 'failed', endReason='refused', detail=code)
+        self.servers.release(call_id)
+
+    def busy(self):
+        """How many calls and meetings this server runs or is about to."""
+        return len(self._contexts) + len(self._starting)
+
+    def retire(self):
+        """Take no more calls, if none is running: True once this server can be stopped. A start that
+        comes later is refused, for the app to send again to the server that took over."""
+        if not self.busy():
+            self.retiring = True
+        return self.retiring
 
     def _spawn(self, coroutine, name=None):
         task = asyncio.create_task(coroutine, name=name)
@@ -861,7 +923,7 @@ class CallService:
     def active_count(self, *, direction=None, owner=None):
         """Calls in progress, of one direction and one owner when given."""
         count = 0
-        for call_id in list(self._contexts):
+        for call_id in list(self._contexts) + self.servers.elsewhere(owner):
             try:
                 record = self.store.get(call_id)
             except CallNotFound:
@@ -948,12 +1010,18 @@ class CallService:
         try:
             voices = self._checked_voices(owner, voices)
             # An update of the voices alone leaves the saved profile as it is.
-            merged = merge_profile(self._saved_profile(owner), update) if update or not voices else None
+            if update or not voices:
+                merge_profile(self._saved_profile(owner), update)  # refused before any part is saved
         except ValueError as error:
             raise CallError(422, 'invalid_request', str(error)) from error
         if voices:
             await self._save_voices(owner, voices)
-        profile = saver(owner, merged) if merged is not None else self._saved_profile(owner)
+        if update or not voices:
+            path = getattr(self.hooks, 'profile_path_for', lambda _owner: None)(owner)
+            with file_lock(path) if path else contextlib.nullcontext():
+                profile = saver(owner, merge_profile(self._saved_profile(owner), update))
+        else:
+            profile = self._saved_profile(owner)
         return dict(profile, voices=self._voice_defaults(owner))
 
     def _checked_voices(self, owner, voices):
@@ -1379,6 +1447,7 @@ class CallService:
 
         # From the start: the last event there before this wait (later ones happen during it).
         before = None
+        seen_there = None
         if live and since == '':
             existing = self.events(call_id)
             before = int(existing[-1]['id']) if existing else 0
@@ -1397,6 +1466,15 @@ class CallService:
                         settle_until = min(deadline, loop.time() + LIVE_SETTLE_SECONDS)
                 if others and self._owner_requests.get(owner, 0) != asked:
                     remaining = 0  # a request on another of the owner's calls
+                # A call of theirs on the other call server wakes nobody here: look now and then.
+                apart = bool(others and self.servers.elsewhere(owner))
+                if apart and record['status'] not in TERMINAL:
+                    there = {(item['callId'], item['id'])
+                             for item in self._unanswered_elsewhere(call_id, owner)}
+                    if seen_there is None:
+                        seen_there = there
+                    elif there - seen_there:
+                        remaining = 0
                 if settle_until is not None:
                     remaining = min(remaining, settle_until - loop.time())
                 if record['status'] in TERMINAL or remaining <= 0:
@@ -1416,7 +1494,8 @@ class CallService:
                 watched = self._owner_changed.setdefault(owner, asyncio.Event())
                 tasks = [asyncio.ensure_future(changed.wait()), asyncio.ensure_future(watched.wait())]
                 try:
-                    await asyncio.wait(tasks, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait(tasks, timeout=min(remaining, LOOK_ELSEWHERE_SECONDS) if apart else remaining,
+                                       return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     for task in tasks:
                         task.cancel()
@@ -1437,7 +1516,7 @@ class CallService:
         """Requests on the owner's other calls in progress that the agent has not answered at
         all yet (not even with a status), oldest first."""
         found = []
-        for other in list(self._contexts):
+        for other in list(self._contexts) + self.servers.elsewhere(owner):
             if other == call_id:
                 continue
             try:

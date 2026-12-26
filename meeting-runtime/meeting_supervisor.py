@@ -1195,6 +1195,7 @@ class MeetingPool:
             lambda port: UrlHealthClient(f'http://127.0.0.1:{port}/health'))
         self._port_free = port_free
         self.daemon = None
+        self.servers = None  # the other call server of this data folder (servers.py), or None
         self._lock = asyncio.Lock()
         self._meetings = {}  # meeting id -> {'supervisor', 'owner', 'ports'}
         self._starting = set()
@@ -1277,8 +1278,8 @@ class MeetingPool:
                                             self._mount_env(meeting_id, owner, ports)),
             health=self._health_factory(ports[1]),
             claim={'path': pool_claim_path(self.project_root, meeting_id),
-                   'record': {'owner': owner, 'project': self.project(meeting_id),
-                              'ports': {'vnc': ports[0], 'health': ports[1]}}},
+                   'record': dict({'owner': owner, 'project': self.project(meeting_id),
+                                   'ports': {'vnc': ports[0], 'health': ports[1]}}, **self._claimed_by())},
             mounts=self._mount_dirs(meeting_id, owner),
         )
         meeting = {'supervisor': supervisor, 'owner': owner, 'ports': ports}
@@ -1307,12 +1308,43 @@ class MeetingPool:
         self._prune()
         return tuple(self._meetings)
 
+    def _claimed_by(self):
+        name = getattr(self.servers, 'name', None)
+        return {'server': name} if name else {}
+
+    def _claims(self):
+        """Every meeting's claim on this data folder, {meeting id: claim}."""
+        folder = control_root(self.project_root) / POOL_ACTIVE_DIR
+        found = {}
+        for path in sorted(folder.glob('*.json')) if folder.is_dir() else ():
+            try:
+                found[path.stem] = read_json(path) or {}
+            except Exception:
+                found[path.stem] = {}
+        return found
+
+    def elsewhere(self):
+        """The meetings the other call server runs (servers.py), {meeting id: owner}."""
+        if self.servers is None or not self.servers.others():
+            return {}
+        return {meeting_id: claim.get('owner') for meeting_id, claim in self._claims().items()
+                if self.servers.is_elsewhere(claim.get('server'))}
+
+    def _not_ours_to_finish(self, daemon):
+        """While the other call server runs: every unfinished meeting without a claim of this server's
+        or of one that is gone. One it is only now starting has no claim yet."""
+        if self.servers is None or not self.servers.others():
+            return set()
+        ours = {meeting_id for meeting_id, claim in self._claims().items()
+                if claim and not self.servers.is_elsewhere(claim.get('server'))}
+        return set(daemon.meetings.list_ids()) - ours
+
     def _count_problem(self, owner):
         """A full pool, or an owner at its cap, as (status, code, message); else None."""
-        if len(self._meetings) >= self.max_meetings:
+        owners = [item['owner'] for item in self._meetings.values()] + list(self.elsewhere().values())
+        if len(owners) >= self.max_meetings:
             return 409, 'capacity_exceeded', f'all {self.max_meetings} meeting agents are busy'
-        if owner != 'local' and self.per_owner is not None and sum(
-                1 for item in self._meetings.values() if item['owner'] == owner) >= self.per_owner:
+        if owner != 'local' and self.per_owner is not None and owners.count(owner) >= self.per_owner:
             return 409, 'owner_capacity_exceeded', f'this owner already has {self.per_owner} meetings running'
         return None
 
@@ -1390,8 +1422,16 @@ class MeetingPool:
         adopted = await self._adopt_running(daemon)
         if adopted is None:
             return
-        self._drop_claims(keep=adopted)
-        await self._finisher._finish_unfinished(daemon, skip=adopted)
+        theirs = self._not_ours_to_finish(daemon)
+        self._drop_claims(keep=adopted | set(self.elsewhere()))
+        await self._finisher._finish_unfinished(daemon, skip=adopted | theirs)
+
+    def _is_theirs(self, claim):
+        """Whether the other call server runs this meeting, or may: with it running, a meeting
+        without a claim may be one it has just ended or is starting."""
+        if self.servers is None or not self.servers.others():
+            return False
+        return not claim or self.servers.is_elsewhere(claim.get('server'))
 
     def _drop_claims(self, keep, suffixes=None):
         """Remove the claim files of every meeting not in `keep`."""
@@ -1422,7 +1462,7 @@ class MeetingPool:
                 session = None if record is None or record.session.state == 'ended' else record.session
             except Exception:
                 session = None
-            if not known:
+            if not known or self._is_theirs(claim):
                 continue
             ports = claim.get('ports') or {}
             if running and session is not None and claim.get('meetingId') == meeting_id \
@@ -1525,7 +1565,8 @@ class RemoteMeetingPool(MeetingPool):
             health=UrlHealthClient(lambda: getattr(machine, 'health_url', None), timeout=2.0,
                                    headers=token_header),
             claim={'path': pool_claim_path(self.project_root, meeting_id),
-                   'record': {'owner': owner, 'project': self.project(meeting_id), 'remote': True}},
+                   'record': dict({'owner': owner, 'project': self.project(meeting_id), 'remote': True},
+                                  **self._claimed_by())},
             archive_timeout=self.archive_timeout,
         )
         holder['supervisor'] = supervisor
@@ -1556,7 +1597,7 @@ class RemoteMeetingPool(MeetingPool):
                 session = None if record is None or record.session.state == 'ended' else record.session
             except Exception:
                 session = None
-            if not known:
+            if not known or self._is_theirs(claim):
                 continue
             if running and session is not None and claim.get('meetingId') == meeting_id:
                 async with self._lock:
@@ -1632,6 +1673,15 @@ class MeetingRouter:
             pool.bind_daemon(daemon)
         return self
 
+    @property
+    def servers(self):
+        return self.local.servers
+
+    @servers.setter
+    def servers(self, value):
+        for pool in self.pools:
+            pool.servers = value
+
     def pool_for(self, platform):
         return self.remote if platform in self.remote_platforms else self.local
 
@@ -1653,7 +1703,8 @@ class MeetingRouter:
 
     def _owners(self):
         """Every meeting either pool runs or starts, with its owner."""
-        owners = dict(self._starting)
+        owners = dict(self.local.elsewhere())
+        owners.update(self._starting)
         for pool in self.pools:
             pool._prune()
             owners.update({meeting_id: meeting['owner'] for meeting_id, meeting in pool._meetings.items()})
@@ -1716,8 +1767,10 @@ class MeetingRouter:
         if any(adopted is None for adopted in found):
             return
         adopted = set().union(*found)
-        self.local._drop_claims(keep=adopted, suffixes=RemoteMeetingPool.CLAIM_SUFFIXES)
-        await self.local._finisher._finish_unfinished(daemon, skip=adopted)
+        theirs = self.local._not_ours_to_finish(daemon)
+        self.local._drop_claims(keep=adopted | set(self.local.elsewhere()),
+                                suffixes=RemoteMeetingPool.CLAIM_SUFFIXES)
+        await self.local._finisher._finish_unfinished(daemon, skip=adopted | theirs)
 
     async def shutdown(self):
         for pool in self.pools:

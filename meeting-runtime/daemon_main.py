@@ -12,14 +12,14 @@ import sys
 from api_tokens import ApiTokenStore
 from meeting_supervisor import ProductionMeetingSupervisor
 from runtime_daemon import create_app, require_loopback_bind, require_server_bind
-from runtime_state import daemon_data_path, daemon_token_path, write_private_file
+from runtime_state import control_root, daemon_data_path, daemon_token_path, write_private_file
 
 
-def write_auth_token(root, token=None):
+def write_auth_token(root, token=None, path=None):
     token = secrets.token_urlsafe(32) if token is None else token
     if not isinstance(token, str) or not token:
         raise ValueError('auth token must be a non-empty string')
-    path = daemon_token_path(root)
+    path = path or daemon_token_path(root)
     write_private_file(path, token + '\n')
     return token, path
 
@@ -52,7 +52,7 @@ def shutdown_grace(env):
 
 
 def build_call_service(project_root, data_root, daemon, lines=None, gateway_port=None,
-                       runtime_root=None):
+                       runtime_root=None, servers=None):
     from call_hooks import load_hooks, read_env_file
     from call_notify import WebhookNotifier, load_or_create_secret
     from call_service import CallService
@@ -82,7 +82,8 @@ def build_call_service(project_root, data_root, daemon, lines=None, gateway_port
                           phone=phone)
     available = {'meeting': meeting, 'phone': phone}
     available.update(lines or {})
-    service = CallService(store, hooks=hooks, lines=available, shutdown_grace=shutdown_grace(startup_env))
+    service = CallService(store, hooks=hooks, lines=available, shutdown_grace=shutdown_grace(startup_env),
+                          servers=servers)
     service.phone_line = phone
     service.public_url = public
     service.gateway_port = port
@@ -190,7 +191,14 @@ def build_app(args):
     else:
         host = require_loopback_bind(args.host)
     runtime_root = Path(args.runtime_root or (project_root / 'meeting-runtime')).resolve()
-    token, token_path = write_auth_token(project_root)
+    # Its name first: a second daemon under it stops here, before it changed anything.
+    from call_hooks import read_env_file
+    from servers import Servers, server_name
+    servers = Servers(control_root(project_root) / 'servers',
+                      server_name({**read_env_file(project_root / '.env'), **os.environ}))
+    servers.announce(host, args.port)
+    # A named server keeps its token apart: the other one's is still in use.
+    token, token_path = write_auth_token(project_root, path=servers.token_path if servers.name else None)
     def publish_auth_token(current_token):
         write_private_file(token_path, current_token + '\n')
 
@@ -202,10 +210,13 @@ def build_app(args):
         on_auth_token=publish_auth_token,
         supervisor=supervisor,
         call_service_factory=lambda daemon: build_call_service(project_root, data_root, daemon,
-                                                               runtime_root=runtime_root),
+                                                               runtime_root=runtime_root,
+                                                               servers=servers),
+        servers=servers,
         api_tokens=api_tokens,
         server_mode=args.server,
     )
+    supervisor.servers = servers
     supervisor.bind_daemon(app.runtime_daemon)
     # A meeting container gets only what the meeting reads, never .env or .env.meeting: a pool
     # meeting its owner's OpenAI key and meeting settings, one container at a time also the
@@ -227,6 +238,7 @@ def build_app(args):
 
     async def on_cleanup(_app):
         await supervisor.shutdown()
+        servers.close()
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

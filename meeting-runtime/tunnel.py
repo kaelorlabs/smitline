@@ -146,8 +146,11 @@ def configured_url(environ):
     if not value:
         return None
     url = urlsplit(value)
-    if url.scheme != 'https' or not url.hostname or url.path not in ('', '/'):
-        raise TunnelError('SMITLINE_PUBLIC_URL must be an https origin such as https://calls.example.com')
+    # A path is for a proxy that serves more than one call server at one address (servers.py): it takes
+    # the path off, and the phone provider still signs the whole URL.
+    if url.scheme != 'https' or not url.hostname or url.query or url.fragment \
+            or not re.fullmatch(r'(/[A-Za-z0-9_-]+)*/?', url.path):
+        raise TunnelError('SMITLINE_PUBLIC_URL must be an https address such as https://calls.example.com')
     return value
 
 

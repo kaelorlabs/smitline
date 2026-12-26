@@ -7,6 +7,7 @@ import re
 import secrets
 import threading
 
+from file_lock import file_lock
 from schema_validation import reject_secrets
 
 
@@ -82,7 +83,7 @@ class CallStore:
         os.chmod(self.root, 0o700)
         self.clock = clock
         self._lock = threading.RLock()
-        self._sequences = {}
+        self._sequences = {}  # call id -> (size of events.jsonl, its number of lines)
 
     def now(self):
         return utcnow_iso(self.clock)
@@ -102,8 +103,14 @@ class CallStore:
             directory.mkdir(mode=0o700)
             _atomic_write(directory / 'call.json', json.dumps(record, ensure_ascii=False, indent=2))
             (directory / 'events.jsonl').touch(mode=0o600)
-            self._sequences[call_id] = 0
+            self._sequences[call_id] = (0, 0)
         return record
+
+    def _shared(self, call_id):
+        directory = self._dir(call_id)
+        if not directory.is_dir():
+            raise CallNotFound(call_id)
+        return file_lock(directory / 'call.json')
 
     def _read(self, call_id):
         path = self._dir(call_id) / 'call.json'
@@ -122,7 +129,8 @@ class CallStore:
         return record
 
     def update(self, call_id, **changes):
-        with self._lock:
+        # The file lock is for the other call server of this data folder (servers.py).
+        with self._lock, self._shared(call_id):
             record = self._read(call_id)
             record.update(changes)
             record['version'] = self._stored_version(record) + 1
@@ -151,28 +159,29 @@ class CallStore:
         """The number of the call's last event (0 before any): the events cursor. Lines are
         counted, not parsed, so a line cut short (a daemon stopped mid-write) leaves the call
         readable."""
-        if call_id not in self._sequences:
-            path = self._dir(call_id) / 'events.jsonl'
-            try:
-                lines = path.read_text(encoding='utf-8').splitlines()
-            except FileNotFoundError as error:
-                raise CallNotFound(call_id) from error
-            self._sequences[call_id] = sum(1 for line in lines if line.strip())
-        return self._sequences[call_id]
-
-    def _next_sequence(self, call_id):
-        self.sequence(call_id)
-        self._sequences[call_id] += 1
-        return self._sequences[call_id]
+        path = self._dir(call_id) / 'events.jsonl'
+        try:
+            # The file's size says whether the other call server (servers.py) added any since.
+            size = path.stat().st_size
+            known = self._sequences.get(call_id)
+            if known is None or known[0] != size:
+                raw = path.read_bytes()
+                known = len(raw), sum(1 for line in raw.decode('utf-8', 'replace').splitlines()
+                                      if line.strip())
+                self._sequences[call_id] = known
+        except FileNotFoundError as error:
+            raise CallNotFound(call_id) from error
+        return known[1]
 
     def append_event(self, call_id, event_type, **data):
         reject_secrets(data, 'call event')
-        with self._lock:
+        with self._lock, self._shared(call_id):
             path = self._dir(call_id) / 'events.jsonl'
             if not path.exists():
                 raise CallNotFound(call_id)
+            number = self.sequence(call_id) + 1
             event = {
-                'id': str(self._next_sequence(call_id)),
+                'id': str(number),
                 'type': event_type,
                 'at': self.now(),
                 'callId': call_id,
@@ -183,6 +192,8 @@ class CallStore:
             start = '\n' if _cut_short(path) else ''
             with open(path, 'a', encoding='utf-8') as handle:
                 handle.write(start + json.dumps(event, ensure_ascii=False) + '\n')
+                handle.flush()
+                self._sequences[call_id] = (os.fstat(handle.fileno()).st_size, number)
             return event
 
     def events(self, call_id, *, after=None):

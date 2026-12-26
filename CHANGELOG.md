@@ -6,6 +6,11 @@
 - **A whole hello for people who talk over the first one.** When someone answered just as the voice was opening, the voice stopped to listen, but they could then hear the end of its old sentence, or wait up to 6 seconds for it to start again. The rest of the old hello is now dropped, and the voice is told to say a whole new one once they finish, which it starts about a second later. "Hello?" alone is enough to tell that a person is there. If they talk again just as the new hello starts, they get another. A hello that was talked over no longer counts as said, in the transcript or in `disclosureVerified`. Menus and recorded greetings that pause still hear nothing.
 - **The AI part of a hello that was cut short comes next, not at the end.** When someone cut in further into the hello ("Sorry, who is this?"), the voice answered them, and said that it is an AI assistant only as the call ended. It is now asked to say so at the start of its answer, and again if they cut in on that too. A "mm-hmm" while it talks does not count as cutting in.
 
+## 0.3.23 — 2026-12-23
+
+- **A new version can start while the old one finishes its calls.** Two daemons can now share one data folder on one computer, each with a name (`SMITLINE_SERVER_NAME`, such as `blue` and `green`). Each keeps its own calls and meetings: a daemon that starts no longer closes, or takes over, those the other one runs, and picks up only what a server that is gone left behind. Whatever is asked about a call at one of them (`get_call`, `wait_for_call`, instructions, a recording, listening in) is passed on to the one running it, so an app keeps one address. A `start_call` sent again to the new server still dials nobody twice, and limits count both. `POST /v1/daemon/retire` (this computer's token only) says when a server has no calls left and takes no more. Without a name nothing changes.
+- **`SMITLINE_PUBLIC_URL` can have a path**, such as `https://calls.example.com/s/blue`, so a proxy can serve two servers at one address. The proxy takes the path off.
+
 ## 0.3.22 — 2026-12-23
 
 - **What the voice said shows up in the transcript when it has said it.** Its words became a line only when the other side spoke next, so an agent following a call live saw them seconds late. They are a line now once the voice has been quiet for a second and a half.
