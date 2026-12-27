@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Numbers in four states are not called for now.** Indiana, Louisiana, Minnesota and Montana have rules on automated calls that may reach an ordinary call by an AI voice, so numbers with their area codes are refused (`state_not_allowed`). Your own phone can be there. `SMITLINE_BLOCKED_STATES` changes the list, or turns it `off`.
+- **What a call is for is checked before it is dialed.** A small model sorts each phone call into the user's own errand, or selling, a campaign, debt collection, deception or harm, by its meaning and in any language. The notes an agent sends during a call are checked too. By default (`SMITLINE_CALL_GUARD=watch`) it only logs its answer; `on` refuses such calls with `purpose_not_allowed`.
+
 ## 0.3.23 — 2026-12-23
 
 - **A new version can start while the old one finishes its calls.** Two daemons can now share one data folder on one computer, each with a name (`SMITLINE_SERVER_NAME`, such as `blue` and `green`). Each keeps its own calls and meetings: a daemon that starts no longer closes, or takes over, those the other one runs, and picks up only what a server that is gone left behind. Whatever is asked about a call at one of them (`get_call`, `wait_for_call`, instructions, a recording, listening in) is passed on to the one running it, so an app keeps one address. A `start_call` sent again to the new server still dials nobody twice, and limits count both. `POST /v1/daemon/retire` (this computer's token only) says when a server has no calls left and takes no more. Without a name nothing changes.

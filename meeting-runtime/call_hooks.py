@@ -444,13 +444,15 @@ class DefaultCallHooks:
                 'destination_not_allowed',
                 'That country is not in SMITLINE_ALLOWED_CALLING_CODES for this installation.')
         from call_policy import (
-            PolicyProblem, check_cost, check_hours, check_repeats,
+            PolicyProblem, check_cost, check_hours, check_repeats, check_state,
         )
         own_number = brief.to == _usable(env.get('SMITLINE_OWNER_PHONE'))
         now = self.now()
         try:
             check_cost(brief.to, env)
             self.check_do_not_call(owner, brief.to)
+            if not own_number:
+                check_state(brief.to, env)
             if not (own_number or brief.after_hours):
                 check_hours(brief.to, now, env)
             if self.store is not None:
@@ -463,11 +465,11 @@ class DefaultCallHooks:
     def check_dial_in(self, owner, brief, *, dialing=True):
         """A meeting's dial-in number gets the phone guardrails: the calling codes, premium and
         satellite numbers, and the do-not-call list; and when Smitline is about to dial it
-        (`dialing`), a phone call's calling hours and call limits, unless it is a meeting
+        (`dialing`), a phone call's states, calling hours and call limits, unless it is a meeting
         platform's published bridge (dial_in_details.is_bridge). Anyone can put a number in a
         brief, and a number that is not a bridge may be someone's phone."""
         from call_policy import (
-            PolicyProblem, check_cost, check_hours, check_repeats,
+            PolicyProblem, check_cost, check_hours, check_repeats, check_state,
         )
         from dial_in_details import is_bridge
         number = brief.dial_in['number']
@@ -483,6 +485,8 @@ class DefaultCallHooks:
             check_cost(number, env)
             self.check_do_not_call(owner, number)
             if dialing and not is_bridge(number, env):
+                if not own_number:
+                    check_state(number, env)
                 if not (own_number or brief.after_hours):
                     check_hours(number, now, env, dial_in=True)
                 if self.store is not None:

@@ -26,7 +26,7 @@ export const SETTING_KEYS = Object.freeze([
   'SMITLINE_PHONE_AUDIO', 'SMITLINE_SIP_TRUNK_URL', 'SMITLINE_SIP_USERNAME', 'OPENAI_PROJECT_ID',
   'SMITLINE_CALLING_HOURS', 'SMITLINE_MAX_CALLS_PER_NUMBER', 'SMITLINE_MAX_CALLS_PER_HOUR',
   'SMITLINE_ALLOW_PREMIUM_NUMBERS', 'SMITLINE_MEETING_CAMERA_STYLE', 'SMITLINE_MEETING_CAMERA_PACK',
-  'SMITLINE_LISTEN', 'SMITLINE_VOICE_MODEL',
+  'SMITLINE_LISTEN', 'SMITLINE_VOICE_MODEL', 'SMITLINE_BLOCKED_STATES', 'SMITLINE_CALL_GUARD',
 ]);
 export const PHONE_AUDIO_MODES = Object.freeze(['relay', 'sip', 'sip-webhook']);
 /** GPT-Live models, the default first (meeting-runtime/voice_core.py LIVE_MODELS). */
@@ -197,6 +197,12 @@ export function validateSetting(key, value, { env = process.env } = {}) {
     if (!match || startH > 23 || endH > 23 || startM > 59 || endM > 59 || startH * 60 + startM >= endH * 60 + endM) {
       throw new Error('SMITLINE_CALLING_HOURS must look like 08:00-21:00 (the recipient\'s time), or be off');
     }
+  }
+  if (key === 'SMITLINE_BLOCKED_STATES' && !/^(off|(IN|LA|MN|MT)(\s*,\s*(IN|LA|MN|MT))*)$/i.test(text)) {
+    throw new Error('SMITLINE_BLOCKED_STATES must be off, or a list of IN, LA, MN, MT');
+  }
+  if (key === 'SMITLINE_CALL_GUARD' && !['watch', 'on', 'off'].includes(text)) {
+    throw new Error('SMITLINE_CALL_GUARD must be watch, on or off');
   }
   if (['SMITLINE_MAX_CALLS_PER_NUMBER', 'SMITLINE_MAX_CALLS_PER_HOUR'].includes(key) && !/^[0-9]{1,4}$/.test(text)) {
     throw new Error(`${key} must be a whole number; 0 turns the limit off`);

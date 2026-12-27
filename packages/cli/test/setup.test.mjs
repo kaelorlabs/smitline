@@ -77,6 +77,11 @@ test('settings are validated and secrets are refused', () => {
   // Settings the docs tell people to set with `setup set` (docs/control-panel.md, docs/meetings.md).
   assert.equal(validateSetting('SMITLINE_LISTEN', '1'), '1');
   assert.throws(() => validateSetting('SMITLINE_LISTEN', 'yes'), /0 or 1/);
+  assert.equal(validateSetting('SMITLINE_BLOCKED_STATES', 'IN, mt'), 'IN, mt');
+  assert.equal(validateSetting('SMITLINE_BLOCKED_STATES', 'off'), 'off');
+  assert.throws(() => validateSetting('SMITLINE_BLOCKED_STATES', 'IN,NE'), /IN, LA, MN, MT/);
+  assert.equal(validateSetting('SMITLINE_CALL_GUARD', 'on'), 'on');
+  assert.throws(() => validateSetting('SMITLINE_CALL_GUARD', 'yes'), /watch, on or off/);
   assert.equal(validateSetting('SMITLINE_MEETING_CAMERA_STYLE', 'mascot'), 'mascot');
   assert.throws(() => validateSetting('SMITLINE_MEETING_CAMERA_STYLE', 'cartoon'), /still, animated or mascot/);
   assert.equal(validateSetting('SMITLINE_MEETING_CAMERA_PACK', '/data/packs/relay-arch'), '/data/packs/relay-arch');
