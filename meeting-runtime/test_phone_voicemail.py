@@ -9,7 +9,9 @@ import unittest.mock
 
 from barge_in import frame_level_db
 from call_brief import CallBrief
-from call_result import NO_MESSAGE_NOTE, result_without_conversation
+from call_result import (
+    NO_MESSAGE, NO_MESSAGE_NOTE, result_without_conversation, without_a_message,
+)
 from hold_judge import VOICEMAIL_QUESTION
 from phone_line import SILENT_FRAME_DB
 from phone_prompts import (
@@ -21,7 +23,6 @@ from test_phone import (
 )
 
 GREETING = "Hi, you've reached Dana. Please leave a message after the tone."
-NO_MESSAGE = 'Reached voicemail; no message was left.'
 
 
 def parsed(**overrides):
@@ -89,9 +90,20 @@ class ResultTests(unittest.TestCase):
         self.assertEqual([line['text'] for line in result['transcript']], [GREETING, NO_MESSAGE_NOTE])
         # Someone was talked with first, or a message may be on the recording: that needs a summary.
         said = {'speaker': 'agent', 'text': 'Hi, is Dana there?'}
-        for entries in ([said, other, note], [other, said], [other]):
+        for entries in ([said, said, other, note], [other, said], [other]):
             self.assertIsNone(result_without_conversation('voicemail', transcript=entries))
         self.assertIsNone(result_without_conversation('hangup', transcript=[other, note]))
+        # A hello that the greeting cut off is not talking with anyone.
+        began = {'speaker': 'agent', 'text': 'Hi,'}
+        cut = result_without_conversation('voicemail', transcript=[began, other, note])
+        self.assertEqual(cut['summary'], NO_MESSAGE)
+
+    def test_a_summary_always_says_that_no_message_was_left(self):
+        for summary, shown in (('A screener asked who was calling.',
+                                f'{NO_MESSAGE} A screener asked who was calling.'),
+                               ('Reached voicemail and No message was left.', 'Reached voicemail and No message was left.')):
+            result = without_a_message({'outcome': 'not_reached', 'summary': summary})
+            self.assertEqual(result, {'outcome': 'voicemail', 'summary': shown})
 
 
 class NoMessageTests(unittest.IsolatedAsyncioTestCase):
@@ -139,7 +151,7 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
     def events(self, record, kind):
         return [e['data'] for e in self.h.service.events(record['id']) if e['type'] == kind]
 
-    async def hung_up_without_a_word(self, record, ws, live, task):
+    async def hung_up_without_a_word(self, record, ws, live, task, last_line=True):
         await until(lambda: ws.closed, 5)
         await asyncio.wait_for(task, 3)
         done = await self.h.service.wait(record['id'], timeout=5, owner='local')
@@ -148,7 +160,8 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((done['endReason'], done['result']['outcome'], done['result']['summary']),
                          ('voicemail', 'voicemail', NO_MESSAGE))
         self.assertIsNone(done['result']['disclosureVerified'])
-        self.assertEqual(done['result']['transcript'][-1], {'speaker': 'note', 'text': NO_MESSAGE_NOTE})
+        note = {'speaker': 'note', 'text': NO_MESSAGE_NOTE}
+        self.assertIn(note, done['result']['transcript'][-1:] if last_line else done['result']['transcript'])
         self.assertEqual(FakeSummarizer.calls, 0)
         self.assertFalse([text for _kind, text in live.appends if 'has not said' in str(text)])
         self.assertIn(('CA123', {'status': 'completed'}), self.h.twilio.updates)
@@ -170,11 +183,46 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
         self.says(live, "Hi, I'm calling on behalf of Robin about Friday's booking.", seconds=2)
         await self.hung_up_without_a_word(record, ws, live, task)
 
+    async def test_a_hello_the_greeting_cut_off_changes_nothing(self):
+        record, session, ws, live, task = await self.call()
+        live.push({'type': 'session.output_transcript.delta', 'delta': 'Hi,'})
+        self.hears(live, GREETING, ('voicemail', 0.99))
+        await until(lambda: session._hanging_up)
+        live.push({'type': 'error', 'error': {'code': 'context_injection_incomplete'}})
+        live.push({'type': 'session.output_transcript.delta', 'delta': 'Okay, hanging up.'})
+        await self.hung_up_without_a_word(record, ws, live, task, last_line=False)
+        self.assertEqual(self.events(record, 'call.voice_error'), [])
+        judged = self.events(record, 'call.line_judged')[-1]
+        self.assertEqual((judged['voicemail'], judged['voicemailConfidence']), ('voicemail', 0.99))
+
     async def test_in_any_language(self):
         record, session, ws, live, task = await self.call()
         self.hears(live, 'Bonjour, vous êtes bien chez Dana. Laissez-moi un message après le bip.',
                    ('voicemail', 0.98))
         await self.hung_up_without_a_word(record, ws, live, task)
+
+    async def test_the_end_of_a_greeting_is_judged_with_the_rest_of_it(self):
+        # Its words are written down in pieces, the last ones once the line is quiet again.
+        record, session, ws, live, task = await self.call()
+        self.hears(live, "It's Dana. Leave me a message", ('voicemail', 0.6))
+        await until(lambda: len(self.h.judge.asked) == 1)
+        await asyncio.sleep(0.1)
+        self.assertFalse(session._hanging_up)
+        self.hears(live, " and I'll call you back.", ('voicemail', 0.95))
+        await self.hung_up_without_a_word(record, ws, live, task)
+        self.assertEqual(self.h.judge.asked[1], "It's Dana. Leave me a message and I'll call you back.")
+
+    async def test_who_begins_to_talk_after_the_greeting_is_judged_alone(self):
+        record, session, ws, live, task = await self.call()
+        self.hears(live, "It's Dana. Leave me a message.", ('voicemail', 0.6))
+        await until(lambda: len(self.h.judge.asked) == 1)
+        await asyncio.sleep(0.1)
+        session._line_began += 5  # the line was quiet, and then someone talked
+        self.hears(live, " What's this about?", ('person', 0.8), 'person')
+        await until(lambda: len(self.h.judge.asked) == 2)
+        self.assertEqual(self.h.judge.asked[1], "What's this about?")
+        self.assertEqual(self.h.judge.earlier[1][-1], ('other', "It's Dana. Leave me a message."))
+        await self.goes_on(record, session, ws, task)
 
     async def test_the_tone_is_waited_out_but_does_not_keep_the_call(self):
         with unittest.mock.patch('phone_voicemail.PICKUP_SECONDS', 0.6):
@@ -214,7 +262,7 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
         record, session, ws, live, task = await self.call()
         self.hears(live, 'Please say your name after the tone.', ('screener', 0.9))
         await until(lambda: session._maybe_voicemail)
-        self.says(live, "Robin's AI assistant, about Friday's booking.")
+        self.says(live, "Hi, I'm calling on behalf of Robin about Friday's booking. I'm Robin's AI assistant.")
         await until(lambda: self.played(ws))
         self.assertFalse(session._maybe_voicemail)
         self.hears(live, 'Thanks. Please stay on the line.', ('screener', 0.8))
@@ -228,6 +276,7 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events(record, 'call.voicemail_hangup'), [{'reason': 'no_message'}])
         # What the screener was told is in the transcript, so the summary is written from it.
         self.assertEqual((done['endReason'], done['result']['outcome']), ('voicemail', 'voicemail'))
+        self.assertTrue(done['result']['summary'].startswith(NO_MESSAGE))
         self.assertEqual(FakeSummarizer.calls, 1)
 
     async def test_a_menu_that_takes_messages_is_worked_as_usual(self):

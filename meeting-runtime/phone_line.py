@@ -38,7 +38,7 @@ from phone_prompts import (
     voicemail_disclosure,
 )
 from briefing import backend_background, contact_for, voice_input, voice_notes
-from call_result import NO_MESSAGE_NOTE
+from call_result import FEW_WORDS, NO_MESSAGE_NOTE
 from call_requests import (
     MAX_REQUESTS, TELL_MAX_WAIT, TELL_QUIET, ClaimWatch, RequestDesk, appends, pause_cue, told,
     tool_output,
@@ -1097,7 +1097,9 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         elif kind == 'session.instructions.appended':
             self._told_at = time.monotonic()  # the voice has it (phone_menu.py)
         elif kind == 'error':
-            self._voice_error(event.get('error') or {})
+            # Once the call is over, one only says that something sent to the voice was cut off.
+            if not (self._closing_stream or getattr(self.live, 'closing', False)):
+                self._voice_error(event.get('error') or {})
         elif kind == 'session.closed':
             reason = event.get('reason')
             if self._close_reason is not None:
@@ -1641,8 +1643,12 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
             self.end_reason = end_reason
         if self.leaves_no_message():
             self.voicemail_heard = True
-            if self._last_speaker != 'agent':  # else its last words may be on the recording
+            # What it said since the greeting may be on the recording; a few words are no message.
+            since = self._agent_latest.split() if self._last_speaker == 'agent' else ()
+            if len(since) < FEW_WORDS:
                 self._write_note(NO_MESSAGE_NOTE)
+            if len(self._agent_said.split()) < FEW_WORDS:
+                self._cuts, self._agent_said = 0, ''  # nobody was talked with: no disclosure to check
             self.ctx.event('call.voicemail_hangup', reason='no_message')
             await self._end_call()
             return

@@ -22,6 +22,7 @@ UNJUDGED_QUIET = 3.0
 # come a moment later and are judged anew.
 PICKUP_SECONDS = 2.5
 POLL = 0.05
+GREETING_CHARS = 1000
 # VOICEMAIL_QUESTION's answers for what is on the line instead, in words.
 NOT_VOICEMAIL = {'person': 'a person', 'screener': 'an assistant asking who is calling',
                  'menu': 'a phone menu'}
@@ -34,9 +35,20 @@ class VoicemailMixin:
     def _init_voicemail(self):
         self._maybe_voicemail = False  # the voice is not heard until it is known whether it is one
         self._not_one = None           # what the line surely was instead, by its latest words
+        self._greeting = ('', 0.0)     # the words judged last, and when the line began to say them
 
     def leaves_no_message(self):
         return self.voicemail_possible and not self.inbound and not self.brief.leave_voicemail
+
+    def _whole_greeting(self, text):
+        """The words to judge: `text`, after those judged last when the line has not begun to talk
+        anew since. Its words are written down late and in pieces, and the end of a greeting ("and
+        I'll call you back") says little alone. Someone who picks up begins anew, and is judged by
+        their own words."""
+        said, began = self._greeting
+        if not said or began != self._line_began or self._person_on or self._machine_on:
+            return text
+        return f'{said} {text}'[-GREETING_CHARS:]
 
     def _suspect_voicemail(self):
         if self._maybe_voicemail or self._hanging_up:

@@ -85,7 +85,8 @@ VOICEMAIL_QUESTION = {
     'choices': [
         {'value': 'voicemail', 'description': 'Yes: a recording has the caller leave a message after '
                                               'the greeting or a tone (it may add what to press when '
-                                              'done), or says that the mailbox is full or not set up.'},
+                                              'done, or that they will call back), or says that the '
+                                              'mailbox is full or not set up.'},
         {'value': 'screener', 'description': 'No: an automated assistant asks who is calling or why, so '
                                              'that it can tell someone who may still answer, or has the '
                                              'caller wait while it checks.'},

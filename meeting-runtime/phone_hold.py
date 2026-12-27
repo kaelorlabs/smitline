@@ -417,8 +417,9 @@ class HoldMixin:
         # The start of what they are saying, judged before the rest came: "Enter your number," and
         # then "followed by the pound key." says nothing alone.
         before = ' '.join(''.join(self.joiner.parts).split())
-        if self.joiner.speaker == 'other' and before.endswith(text) and before != text:
-            earlier.append(('other', before[:-len(text)].strip()))
+        latest, began = self._whole_greeting(text) if self.leaves_no_message() else text, self._line_began
+        if self.joiner.speaker == 'other' and before.endswith(latest) and before != latest:
+            earlier.append(('other', before[:-len(latest)].strip()))
         from hold_judge import sure
         try:
             ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
@@ -427,7 +428,7 @@ class HoldMixin:
             also = [connect_question(self.brief.on_behalf_of)] if asked else []
             if self.leaves_no_message():
                 also.append(VOICEMAIL_QUESTION)
-            found, confidence = await judge.decide(earlier, text, **({'also': also} if also else {}))
+            found, confidence = await judge.decide(earlier, latest, **({'also': also} if also else {}))
             answered = sure(found, confidence) == 'person' and self._machine_on and self.works_menus()
             if answered:
                 # After a machine, the menu's guide, which weighs the whole call, has to agree that a
@@ -445,8 +446,11 @@ class HoldMixin:
             if ahead is not None:
                 ahead.cancel()
             raise
+        self._greeting = (latest, began)
+        voicemail, how_sure = judge.also.get('voicemail', (None, 0.0))
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
-                       waking=waking is not None)
+                       waking=waking is not None,
+                       **({'voicemail': voicemail, 'voicemailConfidence': round(how_sure, 2)} if voicemail else {}))
         self._line_kind = (found, confidence, time.monotonic())  # (phone_reply.py)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
         # Once a machine is on the line, what it says is a machine's until it is surely a person's: a
@@ -458,7 +462,7 @@ class HoldMixin:
         if self._hanging_up or self.finished.is_set():
             return
         if self.leaves_no_message() and await self._voicemail_judged(
-                found, kind, *judge.also.get('voicemail', (None, 0.0)), quiet=machine or kind == 'hold'):
+                found, kind, voicemail, how_sure, quiet=machine or kind == 'hold'):
             if ahead is not None:
                 ahead.cancel()
             return

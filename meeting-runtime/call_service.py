@@ -18,7 +18,7 @@ from call_hooks import (
 from call_result import (
     DEFAULT_SUMMARY_MODEL, ResponsesSummarizer, SummaryUnavailable, fallback_result,
     left_no_message, meeting_facts, phone_facts, result_from_handoff, result_without_conversation,
-    transcript_entries,
+    transcript_entries, without_a_message,
 )
 from call_repeats import (
     CALL_IN_PROGRESS, NEW_ROOM_REPEAT_SECONDS, SETUP_WAIT_SECONDS, already_started, destinations_of,
@@ -1956,8 +1956,9 @@ class CallService:
             result = await summarizer.summarize(record['brief'], transcript,
                                                 duration_seconds=duration,
                                                 **({'facts': facts} if facts else {}))
-            if end_reason == 'voicemail' and (result['outcome'] in ('achieved', 'partial')
-                                              or left_no_message(transcript)):
+            if end_reason == 'voicemail' and left_no_message(transcript):
+                return without_a_message(result)
+            if end_reason == 'voicemail' and result['outcome'] in ('achieved', 'partial'):
                 result['outcome'] = 'voicemail'
             return result
         except (SummaryUnavailable, MissingCredentials) as error:
