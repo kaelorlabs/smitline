@@ -240,6 +240,14 @@ def build_result(*, outcome, summary, transcript=(), details=(), decisions=(), a
     return result
 
 
+# The transcript's note on a call with leaveVoicemail: false that reached one (phone_voicemail.py).
+NO_MESSAGE_NOTE = 'Voicemail answered. Smitline hung up; no message was left.'
+
+
+def left_no_message(entries):
+    return any(e['speaker'] == 'note' and e['text'] == NO_MESSAGE_NOTE for e in entries)
+
+
 def result_without_conversation(end_reason, *, transcript=(), duration_seconds=0):
     """Results that need no model: the call never reached a conversation."""
     entries = transcript_entries(transcript)
@@ -250,9 +258,10 @@ def result_without_conversation(end_reason, *, transcript=(), duration_seconds=0
     if end_reason == 'canceled' and not entries:
         return build_result(outcome='canceled', summary='The call was canceled before anyone spoke.',
                             duration_seconds=duration_seconds, source='status')
-    if end_reason == 'voicemail' and not entries:
+    if end_reason == 'voicemail' and (not entries or (
+            left_no_message(entries) and not any(e['speaker'] == 'agent' for e in entries))):
         return build_result(outcome='voicemail', summary='Reached voicemail; no message was left.',
-                            duration_seconds=duration_seconds, source='status')
+                            transcript=entries, duration_seconds=duration_seconds, source='status')
     if end_reason == 'hold_timeout' and not any(e['speaker'] == 'agent' for e in entries):
         # The hold never ended and the assistant never talked with anyone: nothing to judge.
         waited = next((e['text'] for e in reversed(entries)

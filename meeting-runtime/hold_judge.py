@@ -72,6 +72,29 @@ def connect_question(who):
     }
 
 
+# Asked along with LINE_QUESTION on a call that leaves no message (phone_voicemail.py). A screener and
+# a menu talk of tones and messages too. Tried on 34 made-up lines in five languages (2026-12-26).
+VOICEMAIL_QUESTION = {
+    'type': 'choice',
+    'name': 'voicemail',
+    'instructions': ('Is this a voicemail that takes a message now? Judge by what the words mean, in '
+                     'any language.'),
+    'choices': [
+        {'value': 'voicemail', 'description': 'Yes: a recording has the caller leave a message after '
+                                              'the greeting or a tone (it may add what to press when '
+                                              'done), or says that the mailbox is full or not set up.'},
+        {'value': 'screener', 'description': 'No: an automated assistant asks who is calling or why, so '
+                                             'that it can tell someone who may still answer, or has the '
+                                             'caller wait while it checks.'},
+        {'value': 'menu', 'description': 'No: a phone system lets the caller choose, and a message is '
+                                         'only one of the options, or has the caller wait for someone.'},
+        {'value': 'person', 'description': 'No: a live person is talking, also one who offers to take or '
+                                           'pass on a message.'},
+        {'value': 'unclear', 'description': 'Neither yet: the words break off, or fit nothing here.'},
+    ],
+}
+
+
 # Asked when someone has stopped talking and the voice says nothing (phone_reply.py).
 TURN_QUESTION = {
     'type': 'choice',

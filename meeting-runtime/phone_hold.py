@@ -404,7 +404,8 @@ class HoldMixin:
         # One word is too little to tell a hold by, but after a menu "Hello?" is someone picking up.
         # after a menu "Hello?" is someone picking up, and "Sure." answers whether the owner may come on.
         # With the voice stopped in its hello, one word is what most people say.
-        alone = self._machine_on or self._opening_cut or self._connect == 'asked'
+        alone = (self._machine_on or self._opening_cut or self._connect == 'asked'
+                 or self._maybe_voicemail)
         if len(text.split()) < (1 if alone else 2) or self._hanging_up:
             return
         judge = self._hold_judge()
@@ -421,13 +422,12 @@ class HoldMixin:
         from hold_judge import sure
         try:
             ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
+            from hold_judge import VOICEMAIL_QUESTION, connect_question
             asked = self._connect == 'asked'
-            if asked:
-                from hold_judge import connect_question
-                found, confidence = await judge.decide(
-                    earlier, text, also=[connect_question(self.brief.on_behalf_of)])
-            else:
-                found, confidence = await judge.decide(earlier, text)
+            also = [connect_question(self.brief.on_behalf_of)] if asked else []
+            if self.leaves_no_message():
+                also.append(VOICEMAIL_QUESTION)
+            found, confidence = await judge.decide(earlier, text, **({'also': also} if also else {}))
             answered = sure(found, confidence) == 'person' and self._machine_on and self.works_menus()
             if answered:
                 # After a machine, the menu's guide, which weighs the whole call, has to agree that a
@@ -456,6 +456,11 @@ class HoldMixin:
         if ahead is not None and not machine:
             ahead.cancel()
         if self._hanging_up or self.finished.is_set():
+            return
+        if self.leaves_no_message() and await self._voicemail_judged(
+                found, *judge.also.get('voicemail', (None, 0.0)), quiet=machine or kind == 'hold'):
+            if ahead is not None:
+                ahead.cancel()
             return
         if self._ring_pending and found != 'person':
             self._person_on = False  # it went on, and not as a person: a recording's opening words

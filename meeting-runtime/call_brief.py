@@ -19,7 +19,8 @@ NEW_ROOM = 'new'
 BRIEF_FIELDS = (
     'channel', 'to', 'onBehalfOf', 'objective', 'context', 'questions', 'tone', 'contact',
     'mayAgreeTo', 'mustNotShare', 'successCriteria', 'language', 'voice', 'maxMinutes',
-    'rehearsal', 'afterHours', 'record', 'phoneMenus', 'maxHoldMinutes', 'connectOwner', 'notify',
+    'rehearsal', 'afterHours', 'record', 'phoneMenus', 'maxHoldMinutes', 'connectOwner', 'leaveVoicemail',
+    'notify',
     'camera', 'task', 'carryFrom', 'canDo', 'forRequest', 'dialIn',
 )
 # A meeting's `to` that is neither a link, "new", nor its dial-in number.
@@ -224,6 +225,8 @@ class CallBrief:
     max_hold_minutes: int = None
     # Phone only: once a person is on the line and agrees to it, ring the owner's phone and connect them.
     connect_owner: bool = False
+    # Phone only: whether to leave a message when a voicemail answers.
+    leave_voicemail: bool = True
     webhook_url: str = None
     # Meetings only: {'enabled', 'defaultOn', 'avatarDataUri'}, as the meeting daemon takes it.
     camera: dict = field(default=None, compare=False)
@@ -298,6 +301,8 @@ class CallBrief:
             'phoneMenus': False if self.channel == 'phone' and not self.phone_menus else None,
             'maxHoldMinutes': self.max_hold_minutes,
             'connectOwner': True if self.connect_owner else None,
+            # A message is left by default, so only a brief that does not want one says so.
+            'leaveVoicemail': None if self.leave_voicemail else False,
             'notify': {'webhookUrl': self.webhook_url} if self.webhook_url else None,
             # The avatar image stays out of the stored brief, which every call listing returns.
             'camera': ({'enabled': self.camera['enabled'], 'defaultOn': self.camera['defaultOn']}
@@ -373,6 +378,10 @@ class CallBrief:
         connect_owner = False if connect_owner is None else require_bool(connect_owner, 'connectOwner')
         if connect_owner and channel != 'phone':
             raise ValueError('connectOwner is only for phone calls')
+        leave_voicemail = optional_field(data, 'leaveVoicemail')
+        leave_voicemail = True if leave_voicemail is None else require_bool(leave_voicemail, 'leaveVoicemail')
+        if not leave_voicemail and channel != 'phone':
+            raise ValueError('leaveVoicemail is only for phone calls')
         notify = optional_field(data, 'notify')
         webhook_url = None
         if notify is not None:
@@ -468,6 +477,7 @@ class CallBrief:
             phone_menus=phone_menus,
             max_hold_minutes=max_hold_minutes,
             connect_owner=connect_owner,
+            leave_voicemail=leave_voicemail,
             webhook_url=webhook_url,
             camera=camera,
             task=task,

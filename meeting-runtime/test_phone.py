@@ -186,6 +186,7 @@ class FakeJudge:
         self.asked = []
         self.earlier = []  # what was said before each
         self.connects = []
+        self.voicemails = []  # answers to VOICEMAIL_QUESTION, else that it cannot tell
         self.also = {}
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
         self.whose = 'assistant'  # whose turn it is once the line is quiet (phone_reply.py)
@@ -205,7 +206,12 @@ class FakeJudge:
         self.asked.append(latest)
         self.earlier.append(list(earlier))
         # Whether the owner may come on (connect_question): yes, unless a test scripts otherwise.
-        self.also = {q['name']: (self.connects.pop(0) if self.connects else ('yes', 0.95)) for q in also}
+        scripted = {'connect': (self.connects, ('yes', 0.95)),
+                    'voicemail': (self.voicemails, ('unclear', 0.5))}
+        self.also = {}
+        for question in also:
+            answers, usual = scripted[question['name']]
+            self.also[question['name']] = answers.pop(0) if answers else usual
         answer = self.kinds.pop(0) if self.kinds else 'other'
         return answer if isinstance(answer, tuple) else (answer, 0.95)
 

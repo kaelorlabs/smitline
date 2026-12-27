@@ -18,7 +18,7 @@ const OUTCOMES = {
   achieved: { text: 'Achieved', tone: 'good', icon: '✓' },
   partial: { text: 'Partly achieved', tone: 'warn', icon: '½' },
   not_reached: { text: 'Not reached', tone: 'warn', icon: '–' },
-  voicemail: { text: 'Left a voicemail', tone: 'warn', icon: '…' },
+  voicemail: { text: 'Reached voicemail', tone: 'warn', icon: '…' },
   declined: { text: 'Declined', tone: 'bad', icon: '✕' },
   failed: { text: 'Failed', tone: 'bad', icon: '!' },
   canceled: { text: 'Canceled', tone: 'neutral', icon: '–' },
@@ -37,7 +37,7 @@ function outcomeInfo(outcome) {
 }
 const END_REASONS = {
   hangup: 'Ended normally', remote_hangup: 'They hung up', no_answer: 'No answer', busy: 'Line was busy',
-  voicemail: 'Left a voicemail', max_duration: 'Time limit reached', canceled: 'Canceled',
+  voicemail: 'Voicemail answered', max_duration: 'Time limit reached', canceled: 'Canceled',
   meeting_ended: 'Meeting ended', transferred: 'Handed to you', error: 'Something went wrong',
 };
 const JOIN_TEXT = 'Take over the call';

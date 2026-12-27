@@ -31,12 +31,14 @@ from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_reply import ReplyMixin
+from phone_voicemail import VoicemailMixin
 from phone_prompts import (
     DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, ai_reminder, delegation_config, disclosure_reminder, goodbye_cue,
     contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
     voicemail_disclosure,
 )
 from briefing import backend_background, contact_for, voice_input, voice_notes
+from call_result import NO_MESSAGE_NOTE
 from call_requests import (
     MAX_REQUESTS, TELL_MAX_WAIT, TELL_QUIET, ClaimWatch, RequestDesk, appends, pause_cue, told,
     tool_output,
@@ -506,7 +508,7 @@ def voicemail_max_seconds(env):
     return seconds if math.isfinite(seconds) and seconds >= 0 else VOICEMAIL_MAX_SECONDS
 
 
-class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin):
+class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin, VoicemailMixin):
     """One phone call bridged to GPT-Live. Its audio passes through here, so it can wait on hold
     with the voice switched off (phone_hold.py) and connect the owner's phone (phone_owner.py)."""
 
@@ -624,6 +626,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         self._init_owner()
         self._init_reply()
         self._init_goodbye()
+        self._init_voicemail()
 
     # Configuration -------------------------------------------------------
 
@@ -1087,8 +1090,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                 # Hanging up needs no tool result or further backend turn.
                 reason = call['arguments'].get('reason')
                 self.ctx.event('call.end_requested', reason=reason or 'completed')
-                if reason == 'voicemail_left':
-                    self._start_voicemail_hangup('voicemail_left')
+                if reason in ('voicemail_left', 'voicemail'):
+                    self._voicemail_end_asked(call)
                 else:
                     self._start_hangup('hangup', yield_to_speech=True)
         elif kind == 'session.instructions.appended':
@@ -1301,11 +1304,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                 self._other_recent = (self._other_recent + gap + delta)[-200:]
                 if (self.voicemail_possible and not self.voicemail_heard
                         and voicemail_prompt(self._other_recent)):
-                    self.voicemail_heard = True
-                    self.ctx.event('call.voicemail_heard')
-                    if self.at_menu:
-                        self._spawn(self._leave_menu())
-                    self._watch_voicemail()
+                    if self.leaves_no_message():
+                        self._suspect_voicemail()  # is it one? (phone_voicemail.py)
+                    else:
+                        self._voicemail_answered()
             if source == 'agent' and self._last_speaker == 'other':
                 self._person_spoke()  # their turn is over: was it a person?
             self._last_speaker = source
@@ -1553,8 +1555,12 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                     and time.monotonic() - self._other_spoke_at < GOODBYE_HEARD_SECONDS)
         return self.detector.speaking or recently
 
-    def _watch_voicemail(self):
+    def _voicemail_answered(self):
         """A voicemail prompt was heard: what the agent says next is its message."""
+        self.voicemail_heard = True
+        self.ctx.event('call.voicemail_heard')
+        if self.at_menu:
+            self._spawn(self._leave_menu())
         now = self._voicemail_at = time.monotonic()
         limit = voicemail_max_seconds(self.line.environ())
         self._voicemail_deadline = now + limit if limit else None
@@ -1625,12 +1631,21 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         A voicemail says it is an AI, as every outgoing call does. When the message has not, the
         voice is asked for that one sentence first, and the call ends once it has been heard and
         the line is quiet. The voicemail time cap still wins, and a time_cap hang-up does not wait
-        at all. A call to the owner's own phone has no disclosure."""
+        at all. A call to the owner's own phone has no disclosure.
+
+        A call that leaves no message ends here and now, saying nothing."""
         if self._hanging_up:
             return
         self._hanging_up = True
         if self.end_reason is None:
             self.end_reason = end_reason
+        if self.leaves_no_message():
+            self.voicemail_heard = True
+            if self._last_speaker != 'agent':  # else its last words may be on the recording
+                self._write_note(NO_MESSAGE_NOTE)
+            self.ctx.event('call.voicemail_hangup', reason='no_message')
+            await self._end_call()
+            return
         deadline = self._voicemail_deadline
         if why != 'time_cap':
             in_time = await self._by(deadline, self._let_speech_finish())
