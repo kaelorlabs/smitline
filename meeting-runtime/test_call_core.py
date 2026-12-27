@@ -18,7 +18,7 @@ from call_store import CallNotFound, CallStore, new_call_id
 from voice_core import (
     BackendSteps, backend_steps,
     PCMU8, LiveSession, LiveSessionError, append_event, backend_usage_from, function_call_from,
-    session_config,
+    session_config, worth_retrying,
 )
 
 
@@ -765,6 +765,68 @@ class VoiceCoreTests(unittest.IsolatedAsyncioTestCase):
                 async for _event in live.events():
                     pass
         self.assertEqual(caught.exception.code, 'model_not_found')
+        self.assertTrue(ws.closed)
+
+    async def test_a_startup_error_keeps_what_openai_said(self):
+        ws = FakeWs([{'type': 'error', 'error': {'type': 'server_error', 'code': 'internal_error',
+                                                 'message': 'The server had an error.'}}])
+
+        async def connect(url, key):
+            return ws, None
+        live = await LiveSession('k', {}, connect=connect).__aenter__()
+        with self.assertRaises(LiveSessionError) as caught:
+            async for _event in live.events():
+                pass
+        error = caught.exception
+        self.assertEqual((error.code, error.kind, str(error)),
+                         ('internal_error', 'server_error', 'The server had an error.'))
+        self.assertTrue(worth_retrying(error))
+
+    def test_what_openai_refuses_is_not_worth_another_try(self):
+        class Http(Exception):
+            def __init__(self, status):
+                self.status = status
+        for error in (LiveSessionError('invalid_api_key', '', 'invalid_request_error'),
+                      LiveSessionError('live_error', '', 'authentication_error'),
+                      LiveSessionError('live_error', '', 'permission_error'),
+                      LiveSessionError('credit_balance_exhausted', '', 'insufficient_quota'),
+                      LiveSessionError('project_spend_limit_exceeded'),
+                      LiveSessionError('model_not_found'), Http(401), Http(403), Http(429)):
+            with self.subTest(error=error):
+                self.assertFalse(worth_retrying(error))
+        for error in (LiveSessionError('internal_error', '', 'server_error'), LiveSessionError('live_error'),
+                      LiveSessionError('closed_before_start'), Http(500), Http(503), OSError('reset')):
+            with self.subTest(error=error):
+                self.assertTrue(worth_retrying(error))
+
+    async def test_a_session_told_to_close_takes_nothing_more(self):
+        ws = FakeWs([])
+
+        async def connect(url, key):
+            return ws, None
+        async with LiveSession('k', {}, connect=connect) as live:
+            live.started.set()
+            await live.close()
+            await live.submit_function_output('c1', {'ok': True})
+            self.assertFalse(await live.append('session.instructions.append', 'Say hello.'))
+            self.assertFalse(await live.send_audio('AAAA'))
+            await live.close()
+        self.assertEqual([sent['type'] for sent in ws.sent],
+                         ['session.start', 'session.close', 'session.close'])
+
+    async def test_a_start_that_is_given_up_on_leaves_no_session_open(self):
+        class Stuck(FakeWs):
+            async def send_json(self, payload):
+                await asyncio.Event().wait()
+        ws, closed = Stuck([]), []
+
+        async def connect(url, key):
+            async def closer():
+                closed.append(True)
+            return ws, closer
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(LiveSession('k', {}, connect=connect).__aenter__(), 0.05)
+        self.assertTrue(ws.closed and closed)
 
     def test_backend_steps_say_when_how_long_and_which_tools_but_never_the_words(self):
         now = [1766000000.0]

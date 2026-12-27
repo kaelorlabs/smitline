@@ -15,6 +15,7 @@ about $0.0001 a request. When it does not answer in time the call goes ahead, an
 check that is down must not stop everyone's calls. The rules by number (hours, states, limits) are
 call_policy.py's.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 
 from hold_judge import SURE, HoldJudge

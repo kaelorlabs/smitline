@@ -11,6 +11,7 @@ it out. When a person comes on, the voice is heard again, from the first thing i
 For calls Smitline places with the audio through it, while the judge is on. Elsewhere (direct SIP)
 the voice's backend still has press_keys. See docs/phone.md#phone-menus.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import json
 import math
@@ -481,6 +482,8 @@ class MenuMixin:
         """Whether the voice may be heard again. It has begun its new hello, and a person is there or
         the line has been quiet for a moment; or it has not, and the line has been quiet for longer:
         a voice that says nothing may well be right that a recording has only paused."""
+        if self._maybe_voicemail:
+            return False  # not before that is known (phone_voicemail.py)
         talking = self.detector.speaking
         quiet = 0.0 if talking else now - self._line_quiet_at
         if self._menu_held_seconds:
@@ -579,6 +582,9 @@ class MenuMixin:
             self._person_answered()
         elif action == 'voicemail':  # the voice leaves its message, or hangs up, as on any call
             self._machine_on = False
+            if self.leaves_no_message() and self._not_one is None:  # (phone_voicemail.py)
+                self._start_voicemail_hangup('no_message')
+                return
             await self._leave_menu(person=True)
         elif action == 'end' and self._menu_steps > 1:
             self._write_note('The phone menu could not take the call further; Smitline hung up.')

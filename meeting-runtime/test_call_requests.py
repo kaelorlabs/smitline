@@ -162,10 +162,15 @@ class RequestDeskTests(unittest.TestCase):
         self.assertIn('If you cannot establish the answer, say so plainly and that Robin will follow up',
                       meeting_backend(runtime, {}))
         call = CallBrief.from_dict(brief(canDo='edit the demo page'))
-        self.assertIn('if the answer is not here, pass the question to the agent',
-                      phone_backend(call, background='Notes.'))
-        self.assertIn('if the answer is not here, say so and that Robin will follow up',
-                      phone_backend(CallBrief.from_dict(brief()), background='Notes.'))
+        # On the phone the rule is there with or without background notes.
+        for background in ('', 'Notes.'):
+            with self.subTest(background=background):
+                self.assertIn('For anything else, pass the question to the agent with ask_agent',
+                              phone_backend(call, background=background))
+                alone = phone_backend(CallBrief.from_dict(brief()), background=background)
+                self.assertIn('For anything else, say that you do not know and that Robin will follow up.',
+                              alone)
+                self.assertNotIn('ask_agent', alone)
 
     def test_tool_is_strict_and_complete(self):
         tool = call_requests.ask_agent_tool('Robin')

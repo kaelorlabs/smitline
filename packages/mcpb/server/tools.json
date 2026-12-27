@@ -21,9 +21,9 @@
       "title": "Start a phone call or join a meeting",
       "_meta": {
         "ui": {
-          "resourceUri": "ui://smitline/call-card-v5.html"
+          "resourceUri": "ui://smitline/call-card-v6.html"
         },
-        "openai/outputTemplate": "ui://smitline/call-card-v5.html",
+        "openai/outputTemplate": "ui://smitline/call-card-v6.html",
         "openai/widgetAccessible": true
       },
       "annotations": {
@@ -197,6 +197,10 @@
           "connectOwner": {
             "type": "boolean",
             "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+          },
+          "leaveVoicemail": {
+            "type": "boolean",
+            "description": "Phone only: whether to leave a short message when a voicemail answers. On by default. Set false when the user does not want a message left: the call then hangs up at a voicemail without a word, and the result says so. Use this instead of writing it in the objective or context."
           },
           "afterHours": {
             "type": "boolean",
@@ -488,6 +492,10 @@
           "connectOwner": {
             "type": "boolean",
             "description": "Phone only: once a person is on the line (after a phone menu or a hold, too), ask that person whether the user may come on, and when they agree ring the user's own phone and connect them when they press 1 (they hear who is on the line and why); if they don't, the assistant carries on. Off by default: the assistant talks with them itself. Only when the user wants to talk to the person themselves."
+          },
+          "leaveVoicemail": {
+            "type": "boolean",
+            "description": "Phone only: whether to leave a short message when a voicemail answers. On by default. Set false when the user does not want a message left: the call then hangs up at a voicemail without a word, and the result says so. Use this instead of writing it in the objective or context."
           },
           "afterHours": {
             "type": "boolean",

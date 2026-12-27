@@ -5,6 +5,7 @@ assistant") say it is an AI for as long as it is there, also to people who join 
 hello is opt-in (SMITLINE_MEETING_INTRO=1): who it is, what it is there for, and that it takes
 notes, said once at the first pause. Phone calls, which have no screen, say it aloud.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import re
 import time

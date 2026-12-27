@@ -58,6 +58,8 @@ export interface CallBrief {
   maxHoldMinutes?: number;
   /** Phone only: once a person is on the line and agrees to it, ring the owner's phone and connect them when they press 1. */
   connectOwner?: boolean;
+  /** Phone only: whether to leave a short message when a voicemail answers. On by default; false hangs up without a word. */
+  leaveVoicemail?: boolean;
   notify?: { webhookUrl?: string };
   /** Meetings only: Smitline's virtual camera tile; the avatar is a PNG, JPEG, WebP, or SVG data: URI of up to 80 KB. */
   camera?: { enabled?: boolean; defaultOn?: boolean; avatarDataUri?: string };

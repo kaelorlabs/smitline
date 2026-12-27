@@ -28,6 +28,7 @@ from phone_prompts import (
     opening_cue, voice_instructions,
 )
 from tunnel import PublicUrl, TunnelBlocked, TunnelError, configured_url
+from voice_core import LiveSessionError
 from twilio_client import (
     TwilioClient, compute_signature, dial_twiml, stream_twiml, valid_signature,
 )
@@ -86,6 +87,7 @@ class FakeLive:
         self.appends = []
         self.outputs = []
         self.close_requested = False
+        self.refused = []  # what was sent once it was told to close: GPT-Live answers with errors
         self.usage_seconds = 0
         FakeLive.instances.append(self)
 
@@ -98,16 +100,26 @@ class FakeLive:
     def push(self, event):
         self.queue.put_nowait(event)
 
+    def _refuses(self, what):
+        if self.close_requested:
+            self.refused.append(what)
+        return self.close_requested
+
     async def send_audio(self, audio):
+        if self._refuses('audio'):
+            return False
         self.audio.append(audio)
         return True
 
     async def append(self, kind, content, delegation_id=None):
+        if self._refuses((kind, content)):
+            return False
         self.appends.append((kind, content))
         return True
 
     async def submit_function_output(self, call_id, output):
-        self.outputs.append((call_id, output))
+        if not self._refuses((call_id, output)):
+            self.outputs.append((call_id, output))
 
     async def close(self):
         self.close_requested = True
@@ -120,6 +132,9 @@ class FakeLive:
                 return
             if event['type'] == 'session.started':
                 self.started.set()
+            if event['type'] == 'error' and not self.started.is_set():
+                error = event['error']
+                raise LiveSessionError(error['code'], error.get('message') or '', error.get('type'))
             if event['type'] == 'session.closed':
                 self.usage_seconds = event['usage']['seconds']
                 yield event
@@ -171,6 +186,7 @@ class FakeJudge:
         self.asked = []
         self.earlier = []  # what was said before each
         self.connects = []
+        self.voicemails = []  # answers to VOICEMAIL_QUESTION, else that it cannot tell
         self.also = {}
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
         self.whose = 'assistant'  # whose turn it is once the line is quiet (phone_reply.py)
@@ -190,7 +206,12 @@ class FakeJudge:
         self.asked.append(latest)
         self.earlier.append(list(earlier))
         # Whether the owner may come on (connect_question): yes, unless a test scripts otherwise.
-        self.also = {q['name']: (self.connects.pop(0) if self.connects else ('yes', 0.95)) for q in also}
+        scripted = {'connect': (self.connects, ('yes', 0.95)),
+                    'voicemail': (self.voicemails, ('unclear', 0.5))}
+        self.also = {}
+        for question in also:
+            answers, usual = scripted[question['name']]
+            self.also[question['name']] = answers.pop(0) if answers else usual
         answer = self.kinds.pop(0) if self.kinds else 'other'
         return answer if isinstance(answer, tuple) else (answer, 0.95)
 
@@ -450,6 +471,19 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('mailbox is not set up or is full', text)
         self.assertIn('say nothing to it and end the call with the reason other', text)
         self.assertIn('Never read a note out or talk about it; act on it.', text)
+
+    def test_the_rule_against_guessing_is_in_every_call_once(self):
+        from phone_prompts import backend_instructions
+        call = CallBrief.from_dict(brief())
+        for notes in (False, True):
+            with self.subTest(notes=notes):
+                text = voice_instructions(call, has_notes=notes)
+                self.assertIn('say only what your brief, your notes, or this call supports', text)
+                self.assertEqual(text.count('guess'), 1)  # said in one place, so nothing contradicts it
+                self.assertIn('if it does not know either, say so and that Robin will follow up', text)
+                backend = backend_instructions(call, background='It is a table for four.' if notes else '')
+                self.assertEqual(backend.count('Say only what the brief, the background if there is one, '
+                                               'or this call supports.'), 1)
 
     def test_a_call_going_nowhere_is_ended_politely(self):
         from phone_prompts import END_CALL_TOOL, backend_instructions
@@ -1008,6 +1042,99 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         record, _session = await self.h.dial()
         done = await self.h.service.wait(record['id'], timeout=5, owner='local')
         self.assertEqual((done['status'], done['endReason']), ('completed', 'no_answer'))
+
+    def voice_errors(self, record):
+        return [e['data'] for e in self.h.service.events(record['id']) if e['type'] == 'call.voice_error']
+
+    async def test_a_voice_that_fails_to_start_is_tried_once_more_on_the_same_call(self):
+        failures = [
+            {'type': 'error', 'error': {'type': 'server_error', 'code': 'internal_error',
+                                        'message': 'The server had an error for +14155550142.'}},
+            {'type': 'session.closed', 'reason': 'connection_lost', 'usage': {'seconds': 0}},
+            {'type': 'drop'},
+        ]
+        for failure in failures:
+            with self.subTest(failure=failure['type']):
+                FakeLive.instances = []
+                dialed = len(self.h.twilio.created)
+                record, session = await self.h.dial()
+                ws, first, task = await self.h.connect(record, session)
+                with self.assertLogs('smitline.phone', 'WARNING') as logged:
+                    first.push(failure)
+                    await until(lambda: session.live is not None and session.live is not first)
+                fields = logged.records[0].smitline_fields
+                self.assertTrue(fields['starting'] and fields['tryingAgain'])
+                if failure['type'] == 'error':  # what OpenAI said is for the operator's log only
+                    self.assertEqual((fields['code'], fields['errorType'], fields['reason']),
+                                     ('internal_error', 'server_error', 'The server had an error for <number>.'))
+                    self.assertEqual(self.voice_errors(record), [{'code': 'internal_error'}])
+                second = session.live
+                self.assertEqual(second.config, first.config)
+                self.assertTrue(first.closed.is_set())
+                second.push({'type': 'session.started', 'session': {}})
+                # The opening waited for the voice that started: the first never got it.
+                await until(lambda: second.appends)
+                self.assertIn('The call just connected.', second.appends[0][1])
+                self.assertEqual(first.appends, [])
+                second.push({'type': 'session.input_transcript.delta', 'delta': 'Hello?',
+                             'start_ms': 0, 'end_ms': 300})
+                await until(lambda: session.heard_other.is_set())
+                ws.push({'event': 'stop'})
+                await asyncio.wait_for(task, 3)
+                done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+                self.assertEqual((done['status'], done['endReason']), ('completed', 'remote_hangup'))
+                self.assertNotIn('server had an error', json.dumps(done))
+                self.assertEqual(done['usage']['voiceSeconds'], 33)  # the second voice's only
+                self.assertEqual(len(self.h.twilio.created), dialed + 1)  # dialed once
+
+    async def test_a_connection_that_fails_is_tried_once_more_too(self):
+        class Flaky(FakeLive):
+            async def __aenter__(self):
+                if len(FakeLive.instances) == 1:
+                    raise OSError('connection reset')
+                return self
+        self.h.line.live_factory = Flaky
+        record, session = await self.h.dial()
+        ws = FakeTwilioSocket()
+        task = asyncio.create_task(session.run(ws, {'streamSid': 'MZ1', 'callSid': 'CA123'}))
+        await until(lambda: session.live is not None)
+        self.assertEqual(len(FakeLive.instances), 2)
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 3)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertIsNone(done.get('error'))
+
+    async def test_a_voice_that_fails_twice_or_is_refused_ends_the_call(self):
+        broken = {'type': 'server_error', 'code': 'internal_error', 'message': 'Something odd.'}
+        refusals = [
+            {'type': 'invalid_request_error', 'code': 'invalid_api_key', 'message': 'Something odd.'},
+            {'type': 'permission_error', 'code': 'no_access', 'message': 'Something odd.'},
+            {'type': 'insufficient_quota', 'code': 'credit_balance_exhausted', 'message': 'Something odd.'},
+        ]
+        for error, sessions in [(broken, 2)] + [(refusal, 1) for refusal in refusals]:
+            with self.subTest(code=error['code']):
+                FakeLive.instances = []
+                record, session = await self.h.dial()
+                ws, _live, task = await self.h.connect(record, session)
+                for number in range(sessions):
+                    await until(lambda: len(FakeLive.instances) > number)
+                    FakeLive.instances[number].push({'type': 'error', 'error': error})
+                await asyncio.wait_for(task, 3)
+                done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+                self.assertEqual(len(FakeLive.instances), sessions)
+                self.assertEqual(done['status'], 'failed')
+                self.assertIn(f"The voice session could not start ({error['code']}).", done['error'])
+                self.assertNotIn('Something odd', json.dumps([done, self.h.service.events(record['id'])]))
+                self.assertTrue(ws.closed)
+
+    async def test_a_voice_is_not_tried_again_once_the_call_is_over(self):
+        record, session = await self.h.dial()
+        ws, live, task = await self.h.connect(record, session)
+        ws.push({'event': 'stop'})  # they hang up before the voice has started
+        await asyncio.wait_for(task, 3)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertEqual((len(FakeLive.instances), done['endReason']), (1, 'remote_hangup'))
+        self.assertIsNone(done.get('error'))
 
     async def test_voice_session_failures_are_errors(self):
         class Broken(FakeLive):

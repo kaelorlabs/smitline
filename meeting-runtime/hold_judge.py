@@ -16,6 +16,7 @@ On 2026-12-22 a bank's voice bot ("I understand you're calling about your accoun
 correct?") passed for a person at 0.91 to 0.95; with the voice bots named below it is a menu at 0.96
 and up, and people who answer are still people.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import json
 
 
@@ -70,6 +71,35 @@ def connect_question(who):
                                                 'or the question has not been put to them yet.'},
         ],
     }
+
+
+# Asked along with LINE_QUESTION on a call that leaves no message (phone_voicemail.py). A screener and
+# a menu talk of tones and messages too, and someone may pick up during the greeting: with "is this a
+# voicemail?", their "What?" or "Dana." after one was taken for more of it. Tried on 70 made-up lines in
+# several languages (2026-12-26).
+VOICEMAIL_QUESTION = {
+    'type': 'choice',
+    'name': 'voicemail',
+    'instructions': ('Do the latest words come from a voicemail that takes a message now? Judge them by '
+                     'what they mean, in any language. Someone may pick up during a voicemail greeting, so '
+                     'what was said before does not make them a recording.'),
+    'choices': [
+        {'value': 'voicemail', 'description': 'Yes: a recording has the caller leave a message after '
+                                              'the greeting or a tone (it may add what to press when '
+                                              'done, or that they will call back), or says that the '
+                                              'mailbox is full or not set up.'},
+        {'value': 'screener', 'description': 'No: an automated assistant asks who is calling or why, so '
+                                             'that it can tell someone who may still answer, or has the '
+                                             'caller wait while it checks.'},
+        {'value': 'menu', 'description': 'No: a phone system lets the caller choose, and a message is '
+                                         'only one of the options, or has the caller wait for someone.'},
+        {'value': 'person', 'description': 'No: a live person is talking, also one who offers to take or '
+                                           'pass on a message.'},
+        {'value': 'unclear', 'description': 'Neither can be told: the latest words break off, or are '
+                                            'too few to know, such as a greeting, a name, a question or '
+                                            'thanks after a recording.'},
+    ],
+}
 
 
 # Asked when someone has stopped talking and the voice says nothing (phone_reply.py).

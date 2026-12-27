@@ -27,6 +27,7 @@ The call stays a meeting: its result and end reasons are a meeting's, and usage.
 the time in the meeting, without the ringing, the keys or the wait to be let in. The phone line's
 own usage (phoneSeconds, the provider's price) goes into its cost.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import re
 import secrets
@@ -384,7 +385,7 @@ class DialInSession(PhoneSession):
         """The spoken AI disclosure, the hello in Arun's words, said once at the first real pause
         after Smitline is in, never over anyone: nobody sees a name or a tile on the phone."""
         await self.admitted.wait()
-        await self.live.started.wait()
+        await self._voice_on()
         loop = asyncio.get_running_loop()
         quiet_since = None
         while not self.finished.is_set() and not self._hanging_up:

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **One rule against guessing, in every call.** The rule was spread over three places in the voice's instructions, and its backend had it only with background notes. It is one sentence now, always there: say only what the brief, the notes or the call supports. Anything else goes to the backend, which passes it to your agent with `canDo`, and otherwise says that it does not know and that you will follow up. In simulated calls the backend guesses less; the voice can still agree by itself to something a question takes for granted.
+- **A call can leave no voicemail.** With `leaveVoicemail: false` in the brief (CLI `--no-voicemail`), a call that reaches a voicemail hangs up without a word, and the result says "Reached voicemail; no message was left." Written as a wish in the notes, this was up to the voice; now Smitline does it. The small model that tells a person from a hold queue also tells a voicemail, in any language, from a person, a call screener and a phone menu, and Smitline only ends the call when it is sure; someone who picks up during the greeting is answered. A message is still left by default. The call card, the control panel and the CLI now say "Reached voicemail" instead of "Left a voicemail", and the card has a new address, `ui://smitline/call-card-v6.html`.
+- **A voice that cannot start says why, and is tried once more.** The log only had "live_error" when OpenAI refused or dropped a voice session as it started. It now has the error's code, type and message, and whether it happened at the start. When the error can pass, such as a dropped connection, a second voice is started on the same phone call, so the other person does not lose the call; a refused key or a spending limit is not tried again.
+- **Nothing is sent to a voice that is closing.** When the voice was switched off for a hold just as a key was pressed or a note arrived, that went to the old session, which answered with an error, and the next voice did not know of the key. It now waits for the next voice, which is told which keys were pressed.
+
 ## 0.3.24 — 2026-12-27
 
 - **No more buzz in the voice's pauses.** When little of the voice's audio was waiting at the phone provider, a pause was made longer by sending its last 20 ms again, up to 15 times in a row. A breath or the end of a word repeated like that is a short whirring sound. Pauses are now made longer with silence.

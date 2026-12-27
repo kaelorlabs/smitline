@@ -14,6 +14,7 @@ incoming calls, not meetings joined by phone). Without a listener (its packages 
 are missing) the voice stays on and waits quietly. Either way, time on hold does not count toward
 maxMinutes, and maxHoldMinutes ends a hold nobody answers. See docs/phone.md#waiting-on-hold.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import collections
 import copy
@@ -149,12 +150,15 @@ def resume_input(seed, transcript, note):
     lines = []
     for entry in reversed(transcript or ()):
         speaker, text = entry.get('speaker'), str(entry.get('text') or '').strip()
-        if speaker not in ('agent', 'other') or not text:
+        role = {'agent': 'assistant', 'other': 'user', 'note': 'developer'}.get(speaker)
+        if role is None or not text:
             continue
+        if speaker == 'note':  # what happened on the line, such as the keys that were pressed
+            text = f'Note from your system: {text}'
         cost = estimate_tokens(text)
         if cost > budget or len(lines) >= room:
             break
-        lines.append(message('assistant' if speaker == 'agent' else 'user', text))
+        lines.append(message(role, text))
         budget -= cost
     lines.reverse()
     return seed + lines + [message('developer', note)]
@@ -401,7 +405,8 @@ class HoldMixin:
         # One word is too little to tell a hold by, but after a menu "Hello?" is someone picking up.
         # after a menu "Hello?" is someone picking up, and "Sure." answers whether the owner may come on.
         # With the voice stopped in its hello, one word is what most people say.
-        alone = self._machine_on or self._opening_cut or self._connect == 'asked'
+        alone = (self._machine_on or self._opening_cut or self._connect == 'asked'
+                 or self._maybe_voicemail)
         if len(text.split()) < (1 if alone else 2) or self._hanging_up:
             return
         judge = self._hold_judge()
@@ -413,18 +418,18 @@ class HoldMixin:
         # The start of what they are saying, judged before the rest came: "Enter your number," and
         # then "followed by the pound key." says nothing alone.
         before = ' '.join(''.join(self.joiner.parts).split())
-        if self.joiner.speaker == 'other' and before.endswith(text) and before != text:
-            earlier.append(('other', before[:-len(text)].strip()))
+        latest, began = self._whole_greeting(text) if self.leaves_no_message() else text, self._line_began
+        if self.joiner.speaker == 'other' and before.endswith(latest) and before != latest:
+            earlier.append(('other', before[:-len(latest)].strip()))
         from hold_judge import sure
         try:
             ahead = self._step_ahead(text)  # a menu waits only a few seconds for its key
+            from hold_judge import VOICEMAIL_QUESTION, connect_question
             asked = self._connect == 'asked'
-            if asked:
-                from hold_judge import connect_question
-                found, confidence = await judge.decide(
-                    earlier, text, also=[connect_question(self.brief.on_behalf_of)])
-            else:
-                found, confidence = await judge.decide(earlier, text)
+            also = [connect_question(self.brief.on_behalf_of)] if asked else []
+            if self.leaves_no_message():
+                also.append(VOICEMAIL_QUESTION)
+            found, confidence = await judge.decide(earlier, latest, **({'also': also} if also else {}))
             answered = sure(found, confidence) == 'person' and self._machine_on and self.works_menus()
             if answered:
                 # After a machine, the menu's guide, which weighs the whole call, has to agree that a
@@ -442,8 +447,11 @@ class HoldMixin:
             if ahead is not None:
                 ahead.cancel()
             raise
+        self._greeting = (latest, began)
+        voicemail, how_sure = judge.also.get('voicemail', (None, 0.0))
         self.ctx.event('call.line_judged', kind=found or 'unknown', confidence=round(confidence, 2),
-                       waking=waking is not None)
+                       waking=waking is not None,
+                       **({'voicemail': voicemail, 'voicemailConfidence': round(how_sure, 2)} if voicemail else {}))
         self._line_kind = (found, confidence, time.monotonic())  # (phone_reply.py)
         kind = sure(found, confidence)  # unsure: the free signals and timers decide instead
         # Once a machine is on the line, what it says is a machine's until it is surely a person's: a
@@ -453,6 +461,11 @@ class HoldMixin:
         if ahead is not None and not machine:
             ahead.cancel()
         if self._hanging_up or self.finished.is_set():
+            return
+        if self.leaves_no_message() and await self._voicemail_judged(
+                found, kind, voicemail, how_sure, quiet=machine or kind == 'hold'):
+            if ahead is not None:
+                ahead.cancel()
             return
         if self._ring_pending and found != 'person':
             self._person_on = False  # it went on, and not as a person: a recording's opening words
@@ -664,20 +677,20 @@ class HoldMixin:
             return False
         # Its events are read from here on (_run_voice). It takes no audio until its session has
         # started, so the line's audio is still kept, and replayed once it has (_replay).
-        self._spawn(self._replay(live, why))
+        self._spawn(self._replay(why))
         return True
 
-    async def _replay(self, live, why):
+    async def _replay(self, why):
         """The woken voice's session has started: give it what was said since just before they
         started talking, then the line as it comes."""
         try:
-            await asyncio.wait_for(live.started.wait(), WAKE_START_TIMEOUT)
+            live = await asyncio.wait_for(self._voice_on(), WAKE_START_TIMEOUT)
         except asyncio.TimeoutError:
-            if self.live is live and not self._hanging_up:
+            if not self._hanging_up:
                 self.fail('The voice session did not start again.')
                 self._start_hangup('error', disclose=False)
             return
-        if self.live is not live or self._hanging_up:
+        if self._hanging_up:
             return
         while self._frames:
             await live.send_audio(self._frames.popleft())

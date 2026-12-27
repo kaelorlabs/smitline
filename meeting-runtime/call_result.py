@@ -1,4 +1,5 @@
 """Turn a finished conversation into a structured call result."""
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import json
 
 from startup_input import clip_tokens
@@ -240,6 +241,26 @@ def build_result(*, outcome, summary, transcript=(), details=(), decisions=(), a
     return result
 
 
+# The transcript's note on a call with leaveVoicemail: false that reached one (phone_voicemail.py).
+NO_MESSAGE_NOTE = 'Voicemail answered. Smitline hung up; no message was left.'
+NO_MESSAGE = 'Reached voicemail; no message was left.'
+# An agent that said fewer words than this only began to: a hello cut off, or "Okay, hanging up."
+FEW_WORDS = 8
+
+
+def left_no_message(entries):
+    return any(e['speaker'] == 'note' and e['text'] == NO_MESSAGE_NOTE for e in entries)
+
+
+def without_a_message(result):
+    """The summarizer's result of such a call, which had talked with someone first: a screener, or
+    whoever put it through. It says what happened at the end whatever the model made of it."""
+    result['outcome'] = 'voicemail'
+    if 'no message was left' not in result['summary'].lower():
+        result['summary'] = f"{NO_MESSAGE} {result['summary']}".strip()
+    return result
+
+
 def result_without_conversation(end_reason, *, transcript=(), duration_seconds=0):
     """Results that need no model: the call never reached a conversation."""
     entries = transcript_entries(transcript)
@@ -250,9 +271,10 @@ def result_without_conversation(end_reason, *, transcript=(), duration_seconds=0
     if end_reason == 'canceled' and not entries:
         return build_result(outcome='canceled', summary='The call was canceled before anyone spoke.',
                             duration_seconds=duration_seconds, source='status')
-    if end_reason == 'voicemail' and not entries:
-        return build_result(outcome='voicemail', summary='Reached voicemail; no message was left.',
-                            duration_seconds=duration_seconds, source='status')
+    said = sum(len(e['text'].split()) for e in entries if e['speaker'] == 'agent')
+    if end_reason == 'voicemail' and (not entries or (left_no_message(entries) and said < FEW_WORDS)):
+        return build_result(outcome='voicemail', summary=NO_MESSAGE,
+                            transcript=entries, duration_seconds=duration_seconds, source='status')
     if end_reason == 'hold_timeout' and not any(e['speaker'] == 'agent' for e in entries):
         # The hold never ended and the assistant never talked with anyone: nothing to judge.
         waited = next((e['text'] for e in reversed(entries)
@@ -454,7 +476,10 @@ class ResponsesSummarizer:
 def fallback_result(end_reason, transcript, duration_seconds, reason):
     """When summarizing fails, still return the transcript and say why."""
     outcome = 'voicemail' if end_reason == 'voicemail' else 'failed'
-    return build_result(
+    result = build_result(
         outcome=outcome,
         summary=f'The call ended but no summary was produced ({reason}). Read the transcript.',
         transcript=transcript, duration_seconds=duration_seconds, source='fallback')
+    if end_reason == 'voicemail' and left_no_message(result['transcript']):
+        return without_a_message(result)
+    return result

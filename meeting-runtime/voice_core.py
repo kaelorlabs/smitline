@@ -60,9 +60,27 @@ APPEND_KINDS = ('session.thinking.append', 'session.commentary.append',
 
 
 class LiveSessionError(RuntimeError):
-    def __init__(self, code, message=''):
+    """A session that failed before it started: OpenAI's error code, its message and its type."""
+
+    def __init__(self, code, message='', kind=None):
         super().__init__(message or code)
         self.code = code
+        self.kind = kind
+
+
+# In an error's code or type: OpenAI refuses the key, the permission, the credit, or the request.
+_REFUSED = ('auth', 'invalid', 'permission', 'not_found', 'quota', 'billing', 'credit', 'spend_limit',
+            'usage_limit')
+
+
+def worth_retrying(error):
+    """Whether a session that failed to start may start when tried again at once. Not when OpenAI
+    refused it: over HTTP that is any 4xx, where no credit and a rate limit look the same."""
+    status = getattr(error, 'status', None)
+    if isinstance(status, int) and 400 <= status < 500:
+        return False
+    said = f"{getattr(error, 'code', '')} {getattr(error, 'kind', '')}".lower()
+    return not any(word in said for word in _REFUSED)
 
 
 def append_event(kind, content, delegation_id=None):
@@ -130,7 +148,7 @@ async def _aiohttp_connect(url, api_key):
     try:
         ws = await session.ws_connect(url, headers={'Authorization': f'Bearer {api_key}'},
                                       max_msg_size=8 * 1024 * 1024)
-    except Exception:
+    except BaseException:
         await session.close()
         raise
     return ws, session.close
@@ -155,20 +173,27 @@ class LiveSession:
         self.session_id = None
         self.usage_seconds = 0
         self.close_reason = None
+        self.closing = False  # told to close: nothing else is sent (OpenAI answers with errors)
         self._send_lock = asyncio.Lock()
 
     async def __aenter__(self):
-        self._ws, self._closer = await self._connect(self.url, self.api_key)
-        await self.send({'type': 'session.start', 'session': self.config})
+        try:
+            self._ws, self._closer = await self._connect(self.url, self.api_key)
+            await self.send({'type': 'session.start', 'session': self.config})
+        except BaseException:  # given up on, too: no session is left open, and billed, behind it
+            await self.shutdown()
+            raise
         return self
 
     async def __aexit__(self, *exc):
         await self.shutdown()
 
     async def send(self, payload):
-        if self._ws is None or self.closed.is_set():
-            return False
         async with self._send_lock:
+            if self._ws is None or self.closed.is_set():
+                return False
+            if self.closing and payload.get('type') != 'session.close':
+                return False
             await self._ws.send_json(payload)
         return True
 
@@ -194,6 +219,7 @@ class LiveSession:
 
     async def close(self):
         """Begin graceful shutdown; session.closed arrives through events()."""
+        self.closing = True
         await self.send({'type': 'session.close'})
 
     async def shutdown(self):
@@ -240,7 +266,8 @@ class LiveSession:
                 return
             elif kind == 'error' and not self.started.is_set():
                 error = event.get('error') or {}
-                raise LiveSessionError(error.get('code') or 'live_error', error.get('message') or '')
+                raise LiveSessionError(error.get('code') or 'live_error', error.get('message') or '',
+                                       error.get('type'))
             yield event
         self.closed.set()
 

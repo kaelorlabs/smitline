@@ -7,6 +7,7 @@ Smitline times every reply, and when a person has finished and nothing comes, it
 answer: once for each thing they say, and never at a menu, on hold, at a voicemail, while the owner's
 phone rings, or after a goodbye, where being quiet is right.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import logging
 import time

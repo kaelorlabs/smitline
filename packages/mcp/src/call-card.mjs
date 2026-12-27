@@ -17,7 +17,7 @@
 
 // Hosts may keep a copy of the card by its address (ChatGPT asks apps to version it), so the
 // version goes up whenever the card's page changes in a way an old copy would get wrong.
-export const CALL_CARD_URI = 'ui://smitline/call-card-v5.html';
+export const CALL_CARD_URI = 'ui://smitline/call-card-v6.html';
 export const CALL_CARD_MIME = 'text/html;profile=mcp-app';
 
 /** Tool _meta that shows the card: the MCP Apps key, and ChatGPT's alias for it. */
@@ -140,7 +140,7 @@ export function callCardView(record, now = Date.now()) {
     achieved: 'Got it done',
     partial: 'Partly done',
     not_reached: 'Did not reach them',
-    voicemail: 'Left a voicemail',
+    voicemail: 'Reached voicemail',
     declined: 'They declined',
     failed: 'Failed',
     canceled: 'Canceled',

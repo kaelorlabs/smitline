@@ -31,12 +31,14 @@ from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
 from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
 from phone_reply import ReplyMixin
+from phone_voicemail import VoicemailMixin
 from phone_prompts import (
     DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, ai_reminder, delegation_config, disclosure_reminder, goodbye_cue,
     contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
     voicemail_disclosure,
 )
 from briefing import backend_background, contact_for, voice_input, voice_notes
+from call_result import FEW_WORDS, NO_MESSAGE_NOTE
 from call_requests import (
     MAX_REQUESTS, TELL_MAX_WAIT, TELL_QUIET, ClaimWatch, RequestDesk, appends, pause_cue, told,
     tool_output,
@@ -46,7 +48,8 @@ from listening import AudioTap
 from live_sip import LiveSideband, LiveSipClient, LiveSipError, openai_sip_uri, sip_session
 from twilio_client import client_for, dial_twiml, sip_dial_twiml, stream_twiml
 from voice_core import (
-    PCMU8, BackendSteps, LiveSession, backend_usage_from, function_call_from, live_model, session_config,
+    PCMU8, BackendSteps, LiveSession, LiveSessionError, backend_usage_from, function_call_from,
+    live_model, session_config, worth_retrying,
 )
 
 
@@ -505,7 +508,7 @@ def voicemail_max_seconds(env):
     return seconds if math.isfinite(seconds) and seconds >= 0 else VOICEMAIL_MAX_SECONDS
 
 
-class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin):
+class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin, VoicemailMixin):
     """One phone call bridged to GPT-Live. Its audio passes through here, so it can wait on hold
     with the voice switched off (phone_hold.py) and connect the owner's phone (phone_owner.py)."""
 
@@ -616,12 +619,14 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         # session in use is kept with its context manager, and closed ones count their seconds.
         self._live_manager = None
         self._voice_closed_seconds = 0
-        self._voice_starts = 0
+        self._voice_config = None  # of the session being started, until it has been tried again
+        self._voice_start_by = 0.0
         self._init_hold()
         self._init_menu()
         self._init_owner()
         self._init_reply()
         self._init_goodbye()
+        self._init_voicemail()
 
     # Configuration -------------------------------------------------------
 
@@ -795,16 +800,52 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
 
     async def _connect_voice(self, config):
         """Start a GPT-Live session; None (and the call marked failed) when it cannot start."""
-        manager = self.line.live_factory(self.api_key, config)
+        self._voice_config = config
+        self._voice_start_by = time.monotonic() + LIVE_CONNECT_TIMEOUT
         try:
-            live = await asyncio.wait_for(manager.__aenter__(), LIVE_CONNECT_TIMEOUT)
+            return await self._new_voice(config)
         except Exception as error:
-            again = ' again' if self._voice_starts else ''
-            self.fail(f'The voice session could not start{again} ({_error_code(error)}).')
-            return None
+            return await self._voice_did_not_start(error)
+
+    async def _new_voice(self, config):
+        manager = self.line.live_factory(self.api_key, config)
+        live = await asyncio.wait_for(manager.__aenter__(), self._voice_start_by - time.monotonic())
         self._live_manager = manager
-        self._voice_starts += 1
         return live
+
+    async def _voice_did_not_start(self, error):
+        """A voice session failed before it started: a new one on the same phone call, once, unless
+        OpenAI refused it or the time to start is up. Otherwise None, and the call has failed."""
+        config, self._voice_config = self._voice_config, None
+        again = (config is not None and worth_retrying(error)
+                 and time.monotonic() < self._voice_start_by)
+        self._voice_error(error, starting=True, tryingAgain=again)
+        if again:
+            await self._retire_voice()
+            try:
+                return await self._new_voice(config)
+            except Exception as error:
+                return await self._voice_did_not_start(error)
+        woken = ' again' if self.asleep else ''
+        self.fail(f'The voice session could not start{woken} ({_error_code(error)}).')
+        return None
+
+    def _voice_error(self, error, **fields):
+        """An error from the voice: its code for the call's record, and what OpenAI said for the
+        operator's log only (docs/calls.md). `error` is an exception, or an error event's fields."""
+        if isinstance(error, dict):
+            code, kind, said = error.get('code') or 'live_error', error.get('type'), error.get('message')
+        else:
+            code, kind, said = _error_code(error), getattr(error, 'kind', None), str(error)
+        self.ctx.event('call.voice_error', code=code)
+        ops_log.event(log, logging.WARNING, 'voice error', callId=self.ctx.call_id, code=code,
+                      errorType=kind, reason=said or None, **fields)
+
+    async def _voice_on(self):
+        """The voice session in use, once it has started. One that fails to start is replaced."""
+        while self.live is None or not self.live.started.is_set():
+            await asyncio.sleep(0.02)
+        return self.live
 
     async def _retire_voice(self):
         """The voice session in use is over: count its seconds and let it go."""
@@ -827,7 +868,16 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         """Read the voice's events. Across a hold the voice is switched off and started again
         (phone_hold.py), so this outlives one session; it returns when the voice is done."""
         while True:
-            await self._read_live()
+            try:
+                await self._read_live()
+            except LiveSessionError as error:
+                if self._close_reason is None:
+                    if self._hanging_up or self.end_reason is not None:
+                        return  # the call is over anyway
+                    self.live = await self._voice_did_not_start(error)
+                    if self.live is None:
+                        return
+                    continue
             if self._close_reason is None:
                 return  # it closed by itself, or with the call
             self._close_reason = None
@@ -977,11 +1027,16 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
     # GPT-Live side -------------------------------------------------------
 
     async def _read_live(self):
-        async for event in self.live.events():
+        live = self.live
+        async for event in live.events():
             if event.get('type') == 'session.output_audio.delta':
                 self._output_audio(event)
+            elif event.get('type') == 'session.closed' and not live.started.is_set():
+                break
             elif self._handle_live_event(event):
                 return
+        if not live.started.is_set():
+            raise LiveSessionError('closed_before_start', str(getattr(live, 'close_reason', None) or ''))
         self._live_ended()
 
     def _output_audio(self, event):
@@ -1035,17 +1090,16 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                 # Hanging up needs no tool result or further backend turn.
                 reason = call['arguments'].get('reason')
                 self.ctx.event('call.end_requested', reason=reason or 'completed')
-                if reason == 'voicemail_left':
-                    self._start_voicemail_hangup('voicemail_left')
+                if reason in ('voicemail_left', 'voicemail'):
+                    self._voicemail_end_asked(call)
                 else:
                     self._start_hangup('hangup', yield_to_speech=True)
         elif kind == 'session.instructions.appended':
             self._told_at = time.monotonic()  # the voice has it (phone_menu.py)
         elif kind == 'error':
-            error = event.get('error') or {}
-            self.ctx.event('call.voice_error', code=error.get('code') or 'live_error')
-            ops_log.event(log, logging.WARNING, 'voice error', callId=self.ctx.call_id,
-                          code=error.get('code') or 'live_error', reason=error.get('message'))
+            # Once the call is over, one only says that something sent to the voice was cut off.
+            if not (self._closing_stream or getattr(self.live, 'closing', False)):
+                self._voice_error(event.get('error') or {})
         elif kind == 'session.closed':
             reason = event.get('reason')
             if self._close_reason is not None:
@@ -1085,7 +1139,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
             self._spawn(self.live.submit_function_output(call['call_id'], tool_output(output)))
 
     async def _press_keys(self, call):
-        """The backend presses keys in a phone menu; its tool result says whether they went out."""
+        """The backend presses keys in a phone menu; its tool result says whether they went out. It is
+        for the voice that asked: one switched off meanwhile takes nothing more, and the next one reads
+        in the call so far which keys were pressed (phone_hold.resume_input)."""
+        live = self.live
         try:
             keys = menu_keys(call['arguments'].get('keys'))
         except ValueError as error:
@@ -1093,8 +1150,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         else:
             # A backup when Smitline works the menus itself, and checked first (phone_menu.py).
             output = await (self._backup_press(keys) if self.works_menus() else self._press(keys))
-        if self.live is not None:
-            await self.live.submit_function_output(call['call_id'], tool_output(output))
+        if live is not None:
+            await live.submit_function_output(call['call_id'], tool_output(output))
 
     async def _press(self, keys):
         """Press `keys` (menu_keys) and record it; what to tell whoever asked for them."""
@@ -1136,7 +1193,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         """A note about a request, for the voice (call_requests.appends). An answer the person must
         hear (`say`) is also cued at the next pause (_tell_at_pause)."""
         self._menu_told(note.get('text'))
-        if self.live is None:
+        if self.live is None or self.asleep:
             if self.asleep and not self._hanging_up:
                 self._held_notes.append(('deliver', note))  # told when the voice wakes
                 return True
@@ -1148,24 +1205,29 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         if (sent and isinstance(say, str) and say.strip() and isinstance(request_id, str)
                 and request_id not in self._telling):
             self._telling[request_id] = ''
-            self._spawn(self._tell_at_pause(request_id, say, note['text']))
+            self._spawn(self._tell_at_pause(request_id, note))
         if note.get('closes') and self.desk is not None:
             self.desk.close(note.get('request'))
         elif note.get('kind') == 'instructions' and self.claims is not None:
             self.claims.awaiting = note.get('request')  # their answer belongs to this request
         return bool(sent)
 
-    async def _tell_at_pause(self, request_id, say, text):
+    async def _tell_at_pause(self, request_id, note):
         """Cue the voice to tell an answer once neither side has been heard for TELL_QUIET seconds,
         unless it has said it by then (call_requests.told), as a meeting does: GPT-Live speaks when
         prompted, so the note alone would wait until they speak again. Gives up after TELL_MAX_WAIT,
-        when the note's own rule stands (the next time it speaks)."""
+        when the note's own rule stands (the next time it speaks). When the call goes on hold first,
+        the voice that comes back is given the note (phone_hold._replay)."""
         started = time.monotonic()
         quiet_since = None
         try:
             while not self.finished.is_set() and not self._hanging_up:
                 now = time.monotonic()
-                if now - started >= TELL_MAX_WAIT or told(say, self._telling.get(request_id, '')):
+                if (now - started >= TELL_MAX_WAIT
+                        or told(note['say'], self._telling.get(request_id, ''))):
+                    return False
+                if self.asleep:
+                    self._held_notes.append(('deliver', note))
                     return False
                 if self._agent_speaking() or self._other_speaking():
                     quiet_since = None
@@ -1173,7 +1235,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                     quiet_since = now
                 elif now - quiet_since >= TELL_QUIET:
                     sent = bool(self.live is not None
-                                and await self.live.append('session.commentary.append', pause_cue(text)))
+                                and await self.live.append('session.commentary.append',
+                                                           pause_cue(note['text'])))
                     self.ctx.event('call.answer_cued', request=request_id, sent=sent)
                     return sent
                 await asyncio.sleep(TELL_POLL)
@@ -1195,9 +1258,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         if self._close_reason is not None:
             return  # switched off on purpose (phone_hold.py)
         if self.end_reason is None:
-            self.ctx.event('call.voice_error', code='connection_lost')
-            ops_log.event(log, logging.WARNING, 'voice error', callId=self.ctx.call_id,
-                          code='connection_lost')
+            self._voice_error({'code': 'connection_lost'})
             self.fail('The voice connection was lost during the call.')
 
     def _transcript(self, event):
@@ -1245,11 +1306,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                 self._other_recent = (self._other_recent + gap + delta)[-200:]
                 if (self.voicemail_possible and not self.voicemail_heard
                         and voicemail_prompt(self._other_recent)):
-                    self.voicemail_heard = True
-                    self.ctx.event('call.voicemail_heard')
-                    if self.at_menu:
-                        self._spawn(self._leave_menu())
-                    self._watch_voicemail()
+                    if self.leaves_no_message():
+                        self._suspect_voicemail()  # is it one? (phone_voicemail.py)
+                    else:
+                        self._voicemail_answered()
             if source == 'agent' and self._last_speaker == 'other':
                 self._person_spoke()  # their turn is over: was it a person?
             self._last_speaker = source
@@ -1418,11 +1478,10 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         for waiter in heard:
             waiter.cancel()
         await self._let_long_greeting_finish()
-        live = self.live
-        if live is None or self.asleep:
+        if self.asleep:
             return  # already on hold: a voice that wakes is told what to do (phone_hold.py)
-        await live.started.wait()
-        if self.live is not live or self.asleep:
+        live = await self._voice_on()
+        if self.asleep:
             return
         await live.append('session.commentary.append',
                           opening_cue(self.brief, inbound=self.inbound, name=self.greet_name,
@@ -1498,8 +1557,12 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
                     and time.monotonic() - self._other_spoke_at < GOODBYE_HEARD_SECONDS)
         return self.detector.speaking or recently
 
-    def _watch_voicemail(self):
+    def _voicemail_answered(self):
         """A voicemail prompt was heard: what the agent says next is its message."""
+        self.voicemail_heard = True
+        self.ctx.event('call.voicemail_heard')
+        if self.at_menu:
+            self._spawn(self._leave_menu())
         now = self._voicemail_at = time.monotonic()
         limit = voicemail_max_seconds(self.line.environ())
         self._voicemail_deadline = now + limit if limit else None
@@ -1570,12 +1633,25 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         A voicemail says it is an AI, as every outgoing call does. When the message has not, the
         voice is asked for that one sentence first, and the call ends once it has been heard and
         the line is quiet. The voicemail time cap still wins, and a time_cap hang-up does not wait
-        at all. A call to the owner's own phone has no disclosure."""
+        at all. A call to the owner's own phone has no disclosure.
+
+        A call that leaves no message ends here and now, saying nothing."""
         if self._hanging_up:
             return
         self._hanging_up = True
         if self.end_reason is None:
             self.end_reason = end_reason
+        if self.leaves_no_message():
+            self.voicemail_heard = True
+            # What it said since the greeting may be on the recording; a few words are no message.
+            since = self._agent_latest.split() if self._last_speaker == 'agent' else ()
+            if len(since) < FEW_WORDS:
+                self._write_note(NO_MESSAGE_NOTE)
+            if len(self._agent_said.split()) < FEW_WORDS:
+                self._cuts, self._agent_said = 0, ''  # nobody was talked with: no disclosure to check
+            self.ctx.event('call.voicemail_hangup', reason='no_message')
+            await self._end_call()
+            return
         deadline = self._voicemail_deadline
         if why != 'time_cap':
             in_time = await self._by(deadline, self._let_speech_finish())
@@ -1694,7 +1770,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
     async def instruct(self, text, *, silent=False):
         """Guidance acts now; a silent note is context the model uses when it helps."""
         self._menu_told(text)
-        if self.live is None:
+        if self.live is None or self.asleep:
             if self.asleep and not self._hanging_up:
                 self._held_notes.append(('instruct', (text, silent)))  # given when it wakes
                 return True
@@ -1818,6 +1894,7 @@ class SipPhoneSession(PhoneSession):
         try:
             live = await asyncio.wait_for(manager.__aenter__(), LIVE_CONNECT_TIMEOUT)
         except Exception as error:
+            self._voice_error(error, starting=True)
             self.fail(f'The call control channel could not connect ({_error_code(error)}).')
             await self._end_call()
             self.finished.set()
@@ -1840,6 +1917,7 @@ class SipPhoneSession(PhoneSession):
                 except asyncio.TimeoutError:
                     pass
             except Exception as error:
+                self._voice_error(error)
                 self.fail(f'The call broke ({_error_code(error)}).')
                 await self._end_call()
         finally:
@@ -1952,6 +2030,7 @@ class SipPhoneSession(PhoneSession):
         try:
             await self.client.accept(session_id, sip_session(super().config(), accept=True))
         except Exception as error:
+            self._voice_error(error, starting=True)
             self.fail(f'OpenAI did not take the call ({_error_code(error)}).')
             self._accepted = None
         else:
