@@ -11,6 +11,7 @@ import time
 
 from call_brief import NEW_ROOM, BriefIncomplete, CallBrief, person_on_behalf_of
 from call_costs import call_cost, spend, with_cost
+import call_guard
 from call_hooks import (
     LOCAL_OWNER, CallRefused, LineNotReady, MissingCredentials, maybe_await, owner_settings,
 )
@@ -315,7 +316,8 @@ class CallService:
     def __init__(self, store, *, hooks, lines, summarizer_factory=None, environ=None,
                  price_check_delays=PRICE_CHECK_DELAYS, shutdown_grace=SHUTDOWN_GRACE,
                  follow_grace=FOLLOW_GRACE, pickup_seconds=PICKUP_SECONDS, clock=time.monotonic,
-                 retell_after=RETELL_AFTER, retell_grace=RETELL_GRACE, servers=None):
+                 retell_after=RETELL_AFTER, retell_grace=RETELL_GRACE, servers=None,
+                 purpose_judge_factory=None):
         self.store = store
         # The other call server of this data folder, while there is one (servers.py).
         self.servers = servers or Servers(store.root.parent / 'servers')
@@ -338,6 +340,8 @@ class CallService:
         self.lines = dict(lines or {})
         self._environ = environ
         self._summarizer_factory = summarizer_factory or self._default_summarizer
+        # api key -> what asks what a call is for (call_guard.PurposeJudge); None asks nothing.
+        self.purpose_judge_factory = purpose_judge_factory
         self.shutdown_grace = shutdown_grace
         self._contexts = OpenCalls(self.servers)
         # Outbound calls being set up: (owner, destination) -> an event set once the request that
@@ -526,6 +530,10 @@ class CallService:
                     problems.append(str(error))
                 except CallRefused as error:
                     problems.append(error.message)
+            if not problems and self._guard_mode() == 'on':
+                purpose = await self._purpose(owner, brief)
+                if purpose is not None and purpose.refused:
+                    problems.append(call_guard.refusal(purpose.kind))
             # A line can also test what only shows when tried, such as the phone tunnel.
             preflight = getattr(line, 'preflight', None)
             if preflight is not None and not problems:
@@ -789,6 +797,15 @@ class CallService:
             raise CallError(503, 'not_configured', str(error),
                             provider=error.provider, missing=list(error.missing)) from error
         self._check_served(owner, brief)
+        mode = self._guard_mode()
+        if mode == 'on':
+            # Last of the checks, as the only one that asks a model; before anything is recorded.
+            purpose = await self._purpose(owner, brief)
+            if purpose is not None:
+                self._log_purpose(purpose, mode)
+                if purpose.refused:
+                    raise CallError(403, 'purpose_not_allowed', call_guard.refusal(purpose.kind),
+                                    kind=purpose.kind)
         room = None
         if brief.channel == 'meeting' and brief.to == NEW_ROOM:
             brief = await self._open_room(owner, brief)
@@ -804,7 +821,44 @@ class CallService:
         if room:
             # The link the agent gives people: the call's brief carries it as `to` too.
             self._event(record['id'], 'call.room_created', meetingUrl=room)
+        if mode == 'watch':
+            self._spawn(self._watch_purpose(record['id'], owner, brief), name='purpose-' + record['id'])
         return record
+
+    def _guard_mode(self):
+        """The installation's own setting, never an owner's: nobody turns it off for their own calls."""
+        return call_guard.guard_mode(self.environ) if self.purpose_judge_factory else 'off'
+
+    async def _purpose(self, owner, brief, note=None):
+        """What the call is for (call_guard.py), with an agent's `note` followed when one is given;
+        None when it is not judged: a meeting, a rehearsal, a call to the owner's own phone."""
+        if not call_guard.guarded(brief, self._own_phone(owner)):
+            return None
+        try:
+            key = (await maybe_await(self.hooks.credentials(owner, 'openai')))['apiKey']
+        except Exception:
+            return call_guard.Purpose()  # the line says what is missing
+        judge = self.purpose_judge_factory(key)
+        return await judge.ask(call_guard.request_text(brief, note),
+                               seconds=call_guard.NOTE_SECONDS if note else call_guard.START_SECONDS)
+
+    def _own_phone(self, owner):
+        return str(self.settings(owner).get('SMITLINE_OWNER_PHONE') or '').strip() or None
+
+    async def _watch_purpose(self, call_id, owner, brief, note=None):
+        purpose = await self._purpose(owner, brief, note)
+        if purpose is not None:
+            self._log_purpose(purpose, 'watch', call_id=call_id, note=note)
+
+    def _log_purpose(self, purpose, mode, *, call_id=None, note=None):
+        """One line for each request judged, never with what the call is about: an operator reads the
+        call itself (callId) to see whether the answer was right."""
+        about = 'note' if note else 'call'
+        if purpose.kind is None:
+            ops_log.event(log, logging.WARNING, 'purpose check did not answer', about=about, callId=call_id)
+            return
+        ops_log.event(log, logging.INFO, 'purpose checked', about=about, callId=call_id, kind=purpose.kind,
+                      confidence=round(purpose.confidence, 2), mode=mode, refused=purpose.refused)
 
     async def _open_room(self, owner, brief):
         """A meeting Smitline starts itself (to: "new"): a Daily room of its own, open for the
@@ -1585,6 +1639,7 @@ class CallService:
         text = str(text or '').strip()
         if not text:
             raise CallError(422, 'invalid_request', 'instruction text is required')
+        await self._check_note(owner, record, text[:2000])
         line = self.lines[record['channel']]
         # The voice tells the agent's notes from its system's apart (phone_prompts, "Notes").
         note = f"From {record['brief'].get('onBehalfOf') or 'the user'}'s agent: {text[:2000]}"
@@ -1594,6 +1649,26 @@ class CallService:
         self._event(call_id, 'call.instruction', text=text[:2000], delivered=bool(delivered),
                     silent=bool(silent))
         return {'delivered': bool(delivered)}
+
+    async def _check_note(self, owner, record, text):
+        """A note can turn a call into another one, so it is judged as the call's brief was."""
+        mode = self._guard_mode()
+        if mode == 'off' or record.get('direction') != 'outbound' or record['channel'] != 'phone':
+            return
+        context = self._contexts.get(record['id'])
+        if context is None:
+            return  # a call the other call server runs: it judges the note itself
+        if mode == 'watch':
+            self._spawn(self._watch_purpose(record['id'], owner, context.brief, text),
+                        name='purpose-note-' + record['id'])
+            return
+        purpose = await self._purpose(owner, context.brief, text)
+        if purpose is None:
+            return
+        self._log_purpose(purpose, mode, call_id=record['id'], note=text)
+        if purpose.refused:
+            raise CallError(403, 'purpose_not_allowed', call_guard.refusal(purpose.kind, note=True),
+                            kind=purpose.kind)
 
     # Requests (call_requests.py) -----------------------------------------
 

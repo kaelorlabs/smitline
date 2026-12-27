@@ -11,7 +11,7 @@ tools' descriptions and the server's instructions.
 """
 import re
 
-from call_policy import PolicyProblem, call_limits, calling_hours
+from call_policy import STATE_AREA_CODES, PolicyProblem, blocked_states, call_limits, calling_hours
 
 TOPICS = ('overview', 'using', 'following', 'pricing', 'account', 'troubleshooting', 'rules')
 DEFAULT_TOPIC = 'overview'
@@ -54,6 +54,15 @@ def _limits(settings):
                  else 'with no limit on calls to one number')
     an_hour = f'at most {per_hour} times an hour' if per_hour else 'with no hourly limit'
     return f'{to_number}, and {an_hour}'
+
+
+def _states(settings):
+    """The states not called (SMITLINE_BLOCKED_STATES) as words; '' for none."""
+    try:
+        names = [STATE_AREA_CODES[state][0] for state in blocked_states(settings)]
+    except PolicyProblem:
+        return ''
+    return ' and '.join(filter(None, [', '.join(names[:-1]), names[-1]])) if names else ''
 
 
 def _codes(settings):
@@ -156,6 +165,7 @@ def _account(settings):
 
 
 def _troubleshooting(settings):
+    states = _states(settings)
     return ['\n'.join([
         f'Outside calling hours (outside_calling_hours): Smitline calls {_hours(settings)}. It can '
         'call later, or now if the user confirms the person expects the call (afterHours).',
@@ -167,6 +177,9 @@ def _troubleshooting(settings):
         'call, only the operator can take the number off the list, once they have agreed to calls; '
         'a number the user added themselves, the user can remove.',
         'Premium-rate and satellite numbers (high_cost_number) are refused.',
+        *([f'A number in {states} (state_not_allowed): Smitline does not call those for now.'] if states else []),
+        'What the call is for (purpose_not_allowed): no sales, campaign or debt collection calls, or '
+        'calls that deceive or harass.',
         'Missing setup: the refusal names the key or setting to add with smitline setup.',
         'Google Meet turning guests away: with the invitation\'s phone number and PIN (dialIn), '
         'Smitline joins by phone.',
@@ -180,12 +193,17 @@ def _troubleshooting(settings):
 
 
 def _rules(settings):
+    states = _states(settings)
     return [
         'Smitline says it is an AI: each call opens with whom it is calling for and why, says '
         'during the call that it is their AI assistant, and answers honestly when asked. In a '
         'meeting, its name and camera tile say so.',
         'It never calls emergency, crisis or premium-rate numbers, respects do-not-call requests, '
-        f'limits repeat calls, and calls {_hours(settings)}.',
+        f'limits repeat calls, and calls {_hours(settings)}.' + (
+            f" It does not call {states} numbers for now, because of those states' rules on automated "
+            'calls.' if states else ''),
+        "It is for the user's own errands and business with someone, not for sales, marketing, "
+        'political, fundraising or survey calls, collecting debts, or deceiving or harassing anyone.',
         'The user is responsible for what they ask it to do, including any consent rules for '
         'calling people and for recording calls.',
     ], [

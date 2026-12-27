@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.24 — 2026-12-27
 
 - **No more buzz in the voice's pauses.** When little of the voice's audio was waiting at the phone provider, a pause was made longer by sending its last 20 ms again, up to 15 times in a row. A breath or the end of a word repeated like that is a short whirring sound. Pauses are now made longer with silence.
 - **A whole hello for people who talk over the first one.** When someone answered just as the voice was opening, the voice stopped to listen, but they could then hear the end of its old sentence, or wait up to 6 seconds for it to start again. The rest of the old hello is now dropped, and the voice is told to say a whole new one once they finish, which it starts about a second later. "Hello?" alone is enough to tell that a person is there. If they talk again just as the new hello starts, they get another. A hello that was talked over no longer counts as said, in the transcript or in `disclosureVerified`. Someone who starts answering its question before it has finished does not hear it again. Menus and recorded greetings that pause still hear nothing.
@@ -11,6 +11,8 @@
 - **`replyDelayMs` is the real delay.** The silence the voice model streams between turns counted as its reply, so every call reported about half a second. Only its speech counts now. A reply that takes 5 seconds or more, or never comes, is a `call.slow_reply` event and a warning in the log.
 - **"Bye now" ends a call.** It was not known as a goodbye, so the voice took it for the conversation going on.
 - **A call ends after goodbyes in any language.** When the voice's backend forgot to hang up, only a list of English goodbyes ended the call: in a simulated French call "Merci, au revoir" on both sides was followed by 14 seconds of silence, and then the voice asked whether they were still there. The same list took "I'll take care of it" for a goodbye. Now, once the line is quiet, the small model that tells a person from a hold queue is asked whether the call is over: when it is sure, the call hangs up after a second and a half of quiet; when it only thinks so, after three; and otherwise the call goes on. Anything said meanwhile keeps the call. The list still counts when the model is not sure, gives no answer or is turned off (`SMITLINE_HOLD_JUDGE_MODEL=off`), and at a voicemail. Meetings are unchanged.
+- **Numbers in four states are not called for now.** Indiana, Louisiana, Minnesota and Montana have rules on automated calls that may reach an ordinary call by an AI voice, so numbers with their area codes are refused (`state_not_allowed`). Your own phone can be there. `SMITLINE_BLOCKED_STATES` changes the list, or turns it `off`.
+- **What a call is for is checked before it is dialed.** A small model sorts each phone call into the user's own errand, or selling, a campaign, debt collection, deception or harm, by its meaning and in any language. The notes an agent sends during a call are checked too. By default (`SMITLINE_CALL_GUARD=watch`) it only logs its answer; `on` refuses such calls with `purpose_not_allowed`.
 
 ## 0.3.23 — 2026-12-23
 

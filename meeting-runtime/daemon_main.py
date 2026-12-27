@@ -53,6 +53,7 @@ def shutdown_grace(env):
 
 def build_call_service(project_root, data_root, daemon, lines=None, gateway_port=None,
                        runtime_root=None, servers=None):
+    from call_guard import PurposeJudge
     from call_hooks import load_hooks, read_env_file
     from call_notify import WebhookNotifier, load_or_create_secret
     from call_service import CallService
@@ -83,7 +84,7 @@ def build_call_service(project_root, data_root, daemon, lines=None, gateway_port
     available = {'meeting': meeting, 'phone': phone}
     available.update(lines or {})
     service = CallService(store, hooks=hooks, lines=available, shutdown_grace=shutdown_grace(startup_env),
-                          servers=servers)
+                          servers=servers, purpose_judge_factory=PurposeJudge)
     service.phone_line = phone
     service.public_url = public
     service.gateway_port = port

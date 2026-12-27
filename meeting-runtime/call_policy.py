@@ -28,6 +28,18 @@ HIGH_COST_CODES = frozenset({870, 881, 882, 883, 979})
 DEFAULT_HOURS = (time(8), time(21))
 DEFAULT_MAX_PER_NUMBER = 5
 DEFAULT_MAX_PER_HOUR = 20
+# States whose rules on automated calls can reach an ordinary call by an AI voice, sales or not:
+# Google's assistant does not call businesses there either "due to state regulations"
+# (support.google.com/gemini/answer/18961634, read 2026-12-26). Kept out until a lawyer has read them.
+DEFAULT_BLOCKED_STATES = ('IN', 'LA', 'MN', 'MT')
+# Their area codes, overlays included (924 since 2024 and 457 since 2025, which phonenumbers 9.0.41
+# does not place). A number tells where it was given out, not where its owner is now.
+STATE_AREA_CODES = {
+    'IN': ('Indiana', (219, 260, 317, 463, 574, 765, 812, 930)),
+    'LA': ('Louisiana', (225, 318, 337, 457, 504, 985)),
+    'MN': ('Minnesota', (218, 320, 507, 612, 651, 763, 924, 952)),
+    'MT': ('Montana', (406,)),
+}
 HOURS = re.compile(r'^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$')
 # For a refused dial-in: what dials in without calling hours or limits.
 BRIDGE_HINT = ("Zoom's own dial-in numbers have no calling hours or call limits: if this is a Zoom "
@@ -68,6 +80,37 @@ def check_cost(number, env):
     raise PolicyProblem('high_cost_number',
                         f'{number} is {kind}, which can cost several dollars a minute. To call such '
                         'numbers anyway, set SMITLINE_ALLOW_PREMIUM_NUMBERS=1.')
+
+
+def blocked_states(env):
+    """The states not called, from SMITLINE_BLOCKED_STATES (IN,LA,MN,MT unless set; off for none)."""
+    raw = str(env.get('SMITLINE_BLOCKED_STATES') or '').strip()
+    if not raw:
+        return DEFAULT_BLOCKED_STATES
+    if raw.lower() == 'off':
+        return ()
+    states = tuple(dict.fromkeys(item.strip().upper() for item in raw.split(',') if item.strip()))
+    if not states or any(state not in STATE_AREA_CODES for state in states):
+        raise PolicyProblem('invalid_blocked_states',
+                            'SMITLINE_BLOCKED_STATES must be off, or a list of '
+                            f'{", ".join(sorted(STATE_AREA_CODES))}.')
+    return states
+
+
+def check_state(number, env):
+    """Refuse a number given out in a state that is not called."""
+    blocked = blocked_states(env)
+    if not number.startswith('+1'):
+        return
+    for state in blocked:
+        name, codes = STATE_AREA_CODES[state]
+        if number[2:5].isdigit() and int(number[2:5]) in codes:
+            names = [STATE_AREA_CODES[item][0] for item in blocked]
+            listed = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' or ' + names[-1]
+            raise PolicyProblem('state_not_allowed',
+                                f'{number} is a {name} number. Smitline does not call {listed} numbers for '
+                                "now, because of those states' rules on automated calls. The user can "
+                                'make this call themselves.', state=state)
 
 
 def calling_hours(env):
