@@ -10,7 +10,7 @@ import unittest.mock
 from barge_in import frame_level_db
 from call_brief import CallBrief
 from call_result import (
-    NO_MESSAGE, NO_MESSAGE_NOTE, result_without_conversation, without_a_message,
+    NO_MESSAGE, NO_MESSAGE_NOTE, fallback_result, result_without_conversation, without_a_message,
 )
 from hold_judge import VOICEMAIL_QUESTION
 from phone_line import SILENT_FRAME_DB
@@ -104,6 +104,9 @@ class ResultTests(unittest.TestCase):
                                ('Reached voicemail and No message was left.', 'Reached voicemail and No message was left.')):
             result = without_a_message({'outcome': 'not_reached', 'summary': summary})
             self.assertEqual(result, {'outcome': 'voicemail', 'summary': shown})
+        note = {'speaker': 'note', 'text': NO_MESSAGE_NOTE}
+        self.assertTrue(fallback_result('voicemail', [note], 9, 'timeout')['summary'].startswith(NO_MESSAGE))
+        self.assertFalse(fallback_result('voicemail', [], 9, 'timeout')['summary'].startswith(NO_MESSAGE))
 
 
 class NoMessageTests(unittest.IsolatedAsyncioTestCase):

@@ -475,7 +475,10 @@ class ResponsesSummarizer:
 def fallback_result(end_reason, transcript, duration_seconds, reason):
     """When summarizing fails, still return the transcript and say why."""
     outcome = 'voicemail' if end_reason == 'voicemail' else 'failed'
-    return build_result(
+    result = build_result(
         outcome=outcome,
         summary=f'The call ended but no summary was produced ({reason}). Read the transcript.',
         transcript=transcript, duration_seconds=duration_seconds, source='fallback')
+    if end_reason == 'voicemail' and left_no_message(result['transcript']):
+        return without_a_message(result)
+    return result
