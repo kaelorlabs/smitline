@@ -175,10 +175,16 @@ class FakeJudge:
         self.tokens = {'input': 0, 'cached': 0, 'output': 0}
         self.whose = 'assistant'  # whose turn it is once the line is quiet (phone_reply.py)
         self.turns = []  # what was asked about, and who had spoken before it
+        self.over = None  # whether the call is over (phone_goodbye.py); None: it cannot tell
+        self.overs = []  # what had been said, each time that was asked
 
     async def whose_turn(self, earlier, latest):
         self.turns.append((latest, earlier[-1][0] if earlier else None))
         return self.whose
+
+    async def is_over(self, said):
+        self.overs.append(list(said))
+        return self.over(said) if callable(self.over) else self.over
 
     async def decide(self, earlier, latest, also=()):
         self.asked.append(latest)

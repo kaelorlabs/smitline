@@ -10,6 +10,7 @@
 - **What the other person said is in the transcript once they have said it.** Their words became a line only when the voice answered, so an agent following the call live could not see, or help with, a question that was left hanging.
 - **`replyDelayMs` is the real delay.** The silence the voice model streams between turns counted as its reply, so every call reported about half a second. Only its speech counts now. A reply that takes 5 seconds or more, or never comes, is a `call.slow_reply` event and a warning in the log.
 - **"Bye now" ends a call.** It was not known as a goodbye, so the voice took it for the conversation going on.
+- **A call ends after goodbyes in any language.** When the voice's backend forgot to hang up, only a list of English goodbyes ended the call: in a simulated French call "Merci, au revoir" on both sides was followed by 14 seconds of silence, and then the voice asked whether they were still there. The same list took "I'll take care of it" for a goodbye. Now, once the line is quiet, the small model that tells a person from a hold queue is asked whether the call is over: when it is sure, the call hangs up after a second and a half of quiet; when it only thinks so, after three; and otherwise the call goes on. Anything said meanwhile keeps the call. The list still counts when the model is not sure, gives no answer or is turned off (`SMITLINE_HOLD_JUDGE_MODEL=off`), and at a voicemail. Meetings are unchanged.
 
 ## 0.3.23 — 2026-12-23
 
