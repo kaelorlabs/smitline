@@ -149,12 +149,15 @@ def resume_input(seed, transcript, note):
     lines = []
     for entry in reversed(transcript or ()):
         speaker, text = entry.get('speaker'), str(entry.get('text') or '').strip()
-        if speaker not in ('agent', 'other') or not text:
+        role = {'agent': 'assistant', 'other': 'user', 'note': 'developer'}.get(speaker)
+        if role is None or not text:
             continue
+        if speaker == 'note':  # what happened on the line, such as the keys that were pressed
+            text = f'Note from your system: {text}'
         cost = estimate_tokens(text)
         if cost > budget or len(lines) >= room:
             break
-        lines.append(message('assistant' if speaker == 'agent' else 'user', text))
+        lines.append(message(role, text))
         budget -= cost
     lines.reverse()
     return seed + lines + [message('developer', note)]
@@ -664,20 +667,20 @@ class HoldMixin:
             return False
         # Its events are read from here on (_run_voice). It takes no audio until its session has
         # started, so the line's audio is still kept, and replayed once it has (_replay).
-        self._spawn(self._replay(live, why))
+        self._spawn(self._replay(why))
         return True
 
-    async def _replay(self, live, why):
+    async def _replay(self, why):
         """The woken voice's session has started: give it what was said since just before they
         started talking, then the line as it comes."""
         try:
-            await asyncio.wait_for(live.started.wait(), WAKE_START_TIMEOUT)
+            live = await asyncio.wait_for(self._voice_on(), WAKE_START_TIMEOUT)
         except asyncio.TimeoutError:
-            if self.live is live and not self._hanging_up:
+            if not self._hanging_up:
                 self.fail('The voice session did not start again.')
                 self._start_hangup('error', disclose=False)
             return
-        if self.live is not live or self._hanging_up:
+        if self._hanging_up:
             return
         while self._frames:
             await live.send_audio(self._frames.popleft())

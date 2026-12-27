@@ -242,7 +242,14 @@ class ResumeInputTests(unittest.TestCase):
         self.assertEqual(messages[-2]['role'], 'user')
         self.assertEqual(messages[-3]['role'], 'assistant')
         self.assertEqual(messages[-3]['content'][0]['type'], 'output_text')
-        self.assertNotIn('On hold.', json.dumps(messages))  # notes are not something said
+        self.assertNotIn('On hold.', json.dumps(messages))  # too long ago to fit
+
+    def test_what_happened_on_the_line_is_told_and_is_nobodys_words(self):
+        messages = resume_input(None, [{'speaker': 'other', 'text': 'For repairs, press 2.'},
+                                       {'speaker': 'note', 'text': 'Pressed 2.'}], 'You were on hold.')
+        self.assertEqual([(m['role'], m['content'][0]['text']) for m in messages],
+                         [('user', 'For repairs, press 2.'), ('developer', 'Note from your system: Pressed 2.'),
+                          ('developer', 'You were on hold.')])
 
     def test_a_long_line_does_not_crowd_out_the_note(self):
         transcript = [{'speaker': 'other', 'text': 'x' * 100000}]
@@ -798,6 +805,101 @@ class HoldTests(unittest.IsolatedAsyncioTestCase):
         await until(lambda: any('reference number' in text for _kind, text in woken.appends))
         self.assertEqual(session._held_notes, [])
         await self.end(ws, task, record)
+
+    async def closing(self, **overrides):
+        """A call going on hold whose voice, told to close, takes its time."""
+        class Slow(StrictLive):
+            async def close(self):
+                self.close_requested = True
+        self.h.line.live_factory = Slow
+        return await self.call(**overrides)
+
+    async def test_a_key_press_that_ends_as_the_voice_closes_is_told_to_the_next_one(self):
+        record, session, ws, live, task = await self.closing(phoneMenus=True)
+        session.works_menus = lambda: False  # the voice's backend presses the keys
+        sent, played = asyncio.Event(), asyncio.Event()
+
+        async def send_keys(keys):
+            sent.set()
+            await played.wait()
+        session._send_keys = send_keys
+        live.push(tool_call('press_keys', 'fc-keys', {'keys': '2'}))
+        await sent.wait()
+        live.push(tool_call('wait_on_hold'))
+        await until(lambda: live.close_requested)
+        played.set()
+        await until(lambda: live.refused)
+        self.assertEqual((live.refused[0][0], live.outputs), ('fc-keys', []))
+        live.push({'type': 'session.closed', 'reason': 'close_requested', 'usage': {'seconds': 9}})
+        await until(lambda: session.live is None)
+        woken, _payloads = await self.wake(session, ws)
+        self.assertIn('Note from your system: Pressed 2.', json.dumps(woken.config['input']))
+        self.assertEqual(woken.outputs, [])  # it never asked for a key
+        ws.push({'event': 'stop'})
+        await until(lambda: woken.close_requested)
+        woken.push({'type': 'drop'})
+        await asyncio.wait_for(task, 6)
+
+    async def test_notes_wait_for_the_next_voice_while_this_one_closes(self):
+        record, session, ws, live, task = await self.closing()
+        live.push(tool_call('wait_on_hold'))
+        await until(lambda: live.close_requested)
+        self.assertIs(session.live, live)
+        self.assertTrue(await self.h.line.instruct(record['id'], 'Ask for the reference number.'))
+        self.assertEqual(live.refused, [])
+        live.push({'type': 'drop'})
+        await until(lambda: session.live is None)
+        woken, _payloads = await self.wake(session, ws)
+        await until(lambda: any('reference number' in text for _kind, text in woken.appends))
+        ws.push({'event': 'stop'})
+        await until(lambda: woken.close_requested)
+        woken.push({'type': 'drop'})
+        await asyncio.wait_for(task, 6)
+
+    async def test_an_answer_not_told_before_a_hold_is_told_after_it(self):
+        record, session, ws, live, task = await self.call(canDo='look things up')
+        session._agent_speaking = lambda: True  # no pause to tell it in
+        note = {'request': 'r1', 'kind': 'done', 'say': 'The number is 5512.', 'text': 'Tell them: 5512.',
+                'closes': True}
+        self.assertTrue(await session.deliver(note))
+        self.assertTrue(live.appends)
+        await self.hold(session, live)
+        await until(lambda: session._held_notes)
+        self.assertEqual(session._held_notes, [('deliver', note)])
+        woken, _payloads = await self.wake(session, ws)
+        await until(lambda: any('5512' in text for _kind, text in woken.appends))
+        await self.end(ws, task, record)
+
+    async def test_a_woken_voice_that_fails_to_start_is_tried_once_more(self):
+        class Flaky(StrictLive):
+            fails = 1
+
+            async def __aenter__(self):
+                if not 2 <= len(FakeLive.instances) <= 1 + Flaky.fails:
+                    return await super().__aenter__()
+                self.push({'type': 'error', 'error': {'type': 'server_error', 'code': 'internal_error'}})
+                return self
+        self.h.line.live_factory = Flaky
+        record, session, ws, live, task = await self.call()
+        await self.hold(session, live)
+        self.listener.wake, self.listener.wake_on = Wake(200), 30
+        payloads = [payload(index) for index in range(30)]
+        self.frames(ws, payloads)
+        await until(lambda: len(FakeLive.instances) == 3 and not session.asleep)
+        woken = FakeLive.instances[-1]
+        self.assertIs(session.live, woken)
+        self.assertEqual(woken.audio, payloads[-len(woken.audio):])  # what they said reached it
+        self.assertTrue(woken.audio)
+        await self.hold(session, woken, 'fc-hold-2')
+        Flaky.fails = 9  # and one that fails twice ends the call
+        self.listener.wake, self.listener.wake_on = Wake(200), 5
+        self.frames(ws, payloads[:5])
+        await asyncio.wait_for(task, 3)
+        done = await self.h.service.wait(record['id'], timeout=5, owner='local')
+        self.assertEqual(len(FakeLive.instances), 5)
+        self.assertEqual(self.events(record, 'call.error'),
+                         [{'detail': 'The voice session could not start again (internal_error).'}])
+        self.assertEqual(done['endReason'], 'error')
 
     async def test_ending_on_hold_hangs_up_without_a_goodbye(self):
         record, session, ws, live, task = await self.call()
