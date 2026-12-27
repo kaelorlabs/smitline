@@ -52,8 +52,8 @@ GOODBYE = re.compile(
 # What people say back to a goodbye: thanks, okay, bye. Anything else carries the call on.
 CLOSING_WORDS = (
     r"(?:ok(?:ay)?|yeah|yes|yep|sure|alright|all right|thanks|thank you|cheers|great|cool|"
-    r"perfect|bye|bye-bye|goodbye|good-bye|see you|see ya|talk (?:to you )?(?:soon|later)|"
-    r"take care|you too|same to you|hang up|you can hang up)")
+    r"perfect|(?:bye|bye-bye|goodbye|good-bye)(?: now)?|see you|see ya|"
+    r"talk (?:to you )?(?:soon|later)|take care(?: now)?|you too|same to you|hang up|you can hang up)")
 CLOSING_ONLY = re.compile(rf"^\W*(?:{CLOSING_WORDS}\W*)+$", re.I)
 # A participant asking the meeting agent to go: "you can leave now", "Smitline, drop off".
 LEAVE_ASK = re.compile(
