@@ -256,12 +256,16 @@ class NoMessageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unsure_answer_keeps_the_call(self):
         record, session, ws, live, task = await self.call()
-        for kind, answer in (('other', ('voicemail', 0.6)), ('person', ('voicemail', 0.99))):
+        for kind, answer in (('other', ('voicemail', 0.6)), (('person', 0.4), ('voicemail', 0.99)),
+                             ('hold', ('voicemail', 0.99))):
             asked = len(self.h.judge.asked)
             self.hears(live, GREETING, answer, kind)
             await until(lambda: len(self.h.judge.asked) > asked)
             await asyncio.sleep(0.2)
-        await self.goes_on(record, session, ws, task)
+            self.assertFalse(ws.closed or session._hanging_up)
+        self.assertEqual(self.events(record, 'call.voicemail_hangup'), [])
+        ws.push({'event': 'stop'})
+        await asyncio.wait_for(task, 5)
 
     async def test_the_voices_backend_ends_it_but_not_on_a_person(self):
         record, session, ws, live, task = await self.call()

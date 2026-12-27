@@ -73,12 +73,15 @@ def connect_question(who):
 
 
 # Asked along with LINE_QUESTION on a call that leaves no message (phone_voicemail.py). A screener and
-# a menu talk of tones and messages too. Tried on 34 made-up lines in five languages (2026-12-26).
+# a menu talk of tones and messages too, and someone may pick up during the greeting: with "is this a
+# voicemail?", their "What?" or "Dana." after one was taken for more of it. Tried on 70 made-up lines in
+# several languages (2026-12-26).
 VOICEMAIL_QUESTION = {
     'type': 'choice',
     'name': 'voicemail',
-    'instructions': ('Is this a voicemail that takes a message now? Judge by what the words mean, in '
-                     'any language.'),
+    'instructions': ('Do the latest words come from a voicemail that takes a message now? Judge them by '
+                     'what they mean, in any language. Someone may pick up during a voicemail greeting, so '
+                     'what was said before does not make them a recording.'),
     'choices': [
         {'value': 'voicemail', 'description': 'Yes: a recording has the caller leave a message after '
                                               'the greeting or a tone (it may add what to press when '
@@ -90,7 +93,9 @@ VOICEMAIL_QUESTION = {
                                          'only one of the options, or has the caller wait for someone.'},
         {'value': 'person', 'description': 'No: a live person is talking, also one who offers to take or '
                                            'pass on a message.'},
-        {'value': 'unclear', 'description': 'Neither yet: the words break off, or fit nothing here.'},
+        {'value': 'unclear', 'description': 'Neither can be told: the latest words break off, or are '
+                                            'too few to know, such as a greeting, a name, a question or '
+                                            'thanks after a recording.'},
     ],
 }
 

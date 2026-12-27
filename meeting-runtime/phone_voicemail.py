@@ -50,15 +50,16 @@ class VoicemailMixin:
             self._spawn(self._twilio_send({'event': 'clear'}))
         self._spawn(self._voicemail_unjudged())
 
-    async def _voicemail_judged(self, kind, answer, confidence, *, quiet):
-        """What the judge made of the line's latest words; True when the call ends here. A voicemail
-        is 'other' to LINE_QUESTION: both answers have to say so. `quiet`: a menu or a hold is on the
-        line, and the voice stays unheard."""
+    async def _voicemail_judged(self, found, kind, answer, confidence, *, quiet):
+        """What the judge made of the line's latest words; True when the call ends here. `found` and
+        `kind`: its answer to LINE_QUESTION, and that answer when it was sure. A voicemail is 'other'
+        there, so an answer of anything else that is sure, or of a person at all, keeps the call.
+        `quiet`: a menu or a hold is on the line, and the voice stays unheard."""
         from hold_judge import SURE
         self._not_one = answer if confidence >= SURE and answer in NOT_VOICEMAIL else None
         if answer is None:
             return False  # it could not be asked: _voicemail_unjudged decides
-        if answer == 'voicemail' and confidence >= SURE and kind == 'other':
+        if answer == 'voicemail' and confidence >= SURE and found != 'person' and kind in ('other', None):
             self._suspect_voicemail()
             until = time.monotonic() + PICKUP_SECONDS
             while self._other_speaking() and time.monotonic() < until:

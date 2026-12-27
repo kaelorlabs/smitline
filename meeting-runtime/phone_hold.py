@@ -458,7 +458,7 @@ class HoldMixin:
         if self._hanging_up or self.finished.is_set():
             return
         if self.leaves_no_message() and await self._voicemail_judged(
-                found, *judge.also.get('voicemail', (None, 0.0)), quiet=machine or kind == 'hold'):
+                found, kind, *judge.also.get('voicemail', (None, 0.0)), quiet=machine or kind == 'hold'):
             if ahead is not None:
                 ahead.cancel()
             return
