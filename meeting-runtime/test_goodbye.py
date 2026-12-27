@@ -22,7 +22,8 @@ class WordsTests(unittest.TestCase):
             self.assertFalse(says_goodbye(text), text)
 
     def test_what_people_say_back_to_a_goodbye(self):
-        for text in ('', 'Bye', 'Okay, thanks, bye!', 'Yeah, you too.', 'Okay hang up', 'Cheers'):
+        for text in ('', 'Bye', 'Bye now', 'Thanks, take care now', 'Okay, thanks, bye!',
+                     'Yeah, you too.', 'Okay hang up', 'Cheers'):
             self.assertTrue(only_closing(text), text)
         for text in ('Wait, one more thing', 'Bye, and can you send the invoice?', 'Hello?',
                      'You there'):

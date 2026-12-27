@@ -44,7 +44,8 @@ from meeting_lifecycle import (
     says_goodbye,
 )
 from meeting_urls import zoom_link_passcode
-from phone_line import GOODBYE_POLL, OVERRUN_SECONDS, RING_SECONDS, PhoneSession
+from phone_goodbye import GOODBYE_POLL
+from phone_line import OVERRUN_SECONDS, RING_SECONDS, PhoneSession
 from phone_line import owner_settings as phone_owner_settings
 
 
@@ -283,6 +284,8 @@ class DialInSession(PhoneSession):
     voicemail_possible = False
     # A meeting is never put on hold, and the owner joins it themselves (phone_hold.py).
     hold_possible = False
+    # People in a meeting talk to each other: saying nothing is often right (phone_reply.py).
+    answers_all = False
     relays_audio = False
 
     def __init__(self, line, ctx, **kwargs):
