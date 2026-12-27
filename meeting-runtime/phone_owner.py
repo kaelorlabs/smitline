@@ -137,6 +137,8 @@ class OwnerLegMixin:
         elif leg.get('state') in ('unavailable', 'done', 'left', 'connected'):
             return
         leg['state'] = 'unavailable'
+        if self._awaiting_reply_since is not None:
+            self._awaiting_reply_since = time.monotonic()  # until now they waited for the owner
         self.ctx.event('call.owner_unavailable', reason=why)
         self._write_note(f"{self.brief.on_behalf_of} couldn't come to the phone.")
         if (self.live is not None and not self.asleep and not self.finished.is_set()
@@ -184,6 +186,7 @@ class OwnerLegMixin:
             leg['talkedSeconds'] = (leg.get('talkedSeconds') or 0) + max(1, int(ended - leg['connectedAt']))
             leg.update(state='done' if call_over else 'left', ws=None, connectedAt=None)
             self.last_activity = ended
+            self._awaiting_reply_since = None  # what they said was said to the owner
             # The owner hung up while the other person may still be there: not the call ending.
             if not call_over:
                 self.ctx.event('call.owner_left')
@@ -208,6 +211,7 @@ class OwnerLegMixin:
             return
         ws, state = leg.get('ws'), leg.get('state')
         leg['state'] = 'done'
+        self._awaiting_reply_since = None
         if ws is not None:
             try:
                 await ws.close()

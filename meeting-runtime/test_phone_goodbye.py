@@ -1,6 +1,7 @@
 """A call ends once both sides have said goodbye, in any language (phone_goodbye.py)."""
 import asyncio
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -8,6 +9,7 @@ from hold_judge import OVER_QUESTION, HoldJudge
 from phone_goodbye import Turns
 from phone_reply import answer_cue
 from test_barge_in import QUIET, SPEECH
+from test_phone import until
 import test_phone_reply
 
 
@@ -163,6 +165,57 @@ class GoodbyeTests(test_phone_reply.ReplyTests):
         await asyncio.sleep(0.6)
         self.assertEqual(self.hung_up(), 0)
         self.session.owner_leg = None
+        await self.end()
+
+    async def agreed_to_the_owner(self):
+        """They said yes to the owner coming on, and the owner's phone rings."""
+        self.h.env['SMITLINE_OWNER_PHONE'] = '+14155550199'
+        await self.call(connectOwner=True)
+        self.hears('Hi, this is Dana speaking.')
+        await until(lambda: self.events('call.owner_asked_for'), 3)
+        self.says('May I put Robin on the line?')
+        await asyncio.sleep(0.05)
+        self.hears('Sure, put them on.')
+        await until(lambda: self.events('call.owner_ringing'), 3)
+
+    async def test_goodbyes_end_the_call_after_the_owner_did_not_come(self):
+        await self.agreed_to_the_owner()
+        self.h.judge.over = 0.9
+        await asyncio.sleep(0.6)
+        self.assertEqual(self.hung_up(), 0)  # it rings: they are waiting for the owner
+        self.h.line.on_owner_status(self.record['id'], {'CallStatus': 'no-answer'})
+        await until(lambda: self.events('call.owner_unavailable'))
+        self.says("Robin can't come to the phone. Thank you, goodbye.")
+        await asyncio.sleep(0.12)
+        self.hears('Okay, bye.')
+        await until(self.hung_up, 2)
+        await self.end()
+
+    async def test_waiting_for_the_owner_is_no_slow_reply(self):
+        with mock.patch('phone_reply.SLOW_REPLY_SECONDS', 0.3):
+            for ends in (False, True):
+                await self.agreed_to_the_owner()
+                self.hears('Okay, thanks.')
+                self.session._they_finished(time.monotonic())
+                await asyncio.sleep(0.5)
+                if not ends:
+                    self.h.line.on_owner_status(self.record['id'], {'CallStatus': 'no-answer'})
+                    await until(lambda: self.events('call.owner_unavailable'))
+                    self.says("Robin can't come to the phone.")
+                    await asyncio.sleep(0.1)
+                await self.end()
+                self.assertEqual(self.events('call.slow_reply'), [])
+
+    async def test_who_waits_after_the_owner_did_not_come_is_answered(self):
+        await self.agreed_to_the_owner()
+        self.h.line.on_owner_status(self.record['id'], {'CallStatus': 'no-answer'})
+        await until(lambda: self.events('call.owner_unavailable'))
+        self.h.judge.over = 0.0
+        self.says("Robin can't come to the phone.")
+        await asyncio.sleep(0.05)
+        before = len(self.cues())
+        self.hears('Can you tell me what it is about?')
+        await until(lambda: len(self.cues()) > before, 2)
         await self.end()
 
     async def test_a_call_asked_to_end_hangs_up_after_its_goodbye(self):
