@@ -27,6 +27,7 @@ The call stays a meeting: its result and end reasons are a meeting's, and usage.
 the time in the meeting, without the ringing, the keys or the wait to be let in. The phone line's
 own usage (phoneSeconds, the provider's price) goes into its cost.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import re
 import secrets

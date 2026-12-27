@@ -5,6 +5,7 @@ and, once, done. A message for the owner ("tell him thanks") is only noted: the 
 already said it will pass it on, nobody has to answer it, and the owner may reply. Phone calls and meetings share this module: the phone line runs it in the
 daemon, a meeting container runs it next to its GPT-Live session. See docs/agents.md.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import collections
 import json
 import re

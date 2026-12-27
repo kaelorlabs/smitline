@@ -16,6 +16,7 @@ On 2026-12-22 a bank's voice bot ("I understand you're calling about your accoun
 correct?") passed for a person at 0.91 to 0.95; with the voice bots named below it is a menu at 0.96
 and up, and people who answer are still people.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import json
 
 

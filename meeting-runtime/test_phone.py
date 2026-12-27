@@ -472,19 +472,18 @@ class PhoneLineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('say nothing to it and end the call with the reason other', text)
         self.assertIn('Never read a note out or talk about it; act on it.', text)
 
-    def test_what_nothing_says_is_unknown_never_a_yes_or_a_no(self):
+    def test_the_rule_against_guessing_is_in_every_call_once(self):
         from phone_prompts import backend_instructions
         call = CallBrief.from_dict(brief())
         for notes in (False, True):
             with self.subTest(notes=notes):
                 text = voice_instructions(call, has_notes=notes)
-                self.assertIn('what your brief, your notes, or this call says, answer directly', text)
-                self.assertIn('Never say yes, no, or right to it, not even when they only want you to '
-                              'confirm what they assume', text)
-                self.assertIn('say you do not know and that Robin will follow up', text)
+                self.assertIn('say only what your brief, your notes, or this call supports', text)
+                self.assertEqual(text.count('guess'), 1)  # said in one place, so nothing contradicts it
+                self.assertIn('if it does not know either, say so and that Robin will follow up', text)
                 backend = backend_instructions(call, background='It is a table for four.' if notes else '')
-                self.assertIn('What they say, answer at once.', backend)
-                self.assertIn('never a yes or a no, even when the question suggests the answer', backend)
+                self.assertEqual(backend.count('Say only what the brief, the background if there is one, '
+                                               'or this call supports.'), 1)
 
     def test_a_call_going_nowhere_is_ended_politely(self):
         from phone_prompts import END_CALL_TOOL, backend_instructions

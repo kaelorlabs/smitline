@@ -11,6 +11,7 @@ it out. When a person comes on, the voice is heard again, from the first thing i
 For calls Smitline places with the audio through it, while the judge is on. Elsewhere (direct SIP)
 the voice's backend still has press_keys. See docs/phone.md#phone-menus.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import json
 import math

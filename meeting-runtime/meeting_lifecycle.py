@@ -1,5 +1,6 @@
 """When the meeting agent leaves: alone, idle, or by its own choice (the leave_meeting tool),
 and when a goodbye ends a call or meeting by itself."""
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import json
 import re
 import time

@@ -1,5 +1,6 @@
 """What the meeting voice is told, whichever way it joined: in a browser or a Daily room
 (bridge.py), or on the meeting's phone line (dial_in.py). One text, so both behave the same."""
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import call_requests
 from meeting_lifecycle import BACKEND_LEAVING
 from startup_input import clip_tokens

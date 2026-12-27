@@ -165,11 +165,11 @@ class RequestDeskTests(unittest.TestCase):
         # On the phone the rule is there with or without background notes.
         for background in ('', 'Notes.'):
             with self.subTest(background=background):
-                self.assertIn('For anything unknown, pass the question to the agent with ask_agent',
+                self.assertIn('For anything else, pass the question to the agent with ask_agent',
                               phone_backend(call, background=background))
                 alone = phone_backend(CallBrief.from_dict(brief()), background=background)
-                self.assertIn('For anything unknown, answer that you do not know and that Robin will '
-                              'follow up.', alone)
+                self.assertIn('For anything else, say that you do not know and that Robin will follow up.',
+                              alone)
                 self.assertNotIn('ask_agent', alone)
 
     def test_tool_is_strict_and_complete(self):

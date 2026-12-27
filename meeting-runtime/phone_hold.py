@@ -14,6 +14,7 @@ incoming calls, not meetings joined by phone). Without a listener (its packages 
 are missing) the voice stays on and waits quietly. Either way, time on hold does not count toward
 maxMinutes, and maxHoldMinutes ends a hold nobody answers. See docs/phone.md#waiting-on-hold.
 """
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import asyncio
 import collections
 import copy

@@ -1,4 +1,5 @@
 """Turn a finished conversation into a structured call result."""
+# Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import json
 
 from startup_input import clip_tokens
