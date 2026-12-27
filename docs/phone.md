@@ -79,10 +79,26 @@ Before dialing, the daemon checks the number. A refused call never rings, and th
 | Premium-rate and satellite numbers (such as +1 900, UK 09 and 087, +881, +882) | `high_cost_number` | Refused unless `SMITLINE_ALLOW_PREMIUM_NUMBERS=1`. |
 | Do-not-call list | `do_not_call` | When someone says "stop calling me" or "take this number off your list", the assistant puts the number on the list at once, apologizes and ends the call; the result has `doNotCall: true`. The number is locked in `.smitline/do-not-call.json`: later calls to it are refused, and only the operator can lift it, on the machine ([do-not-call list](calls.md#do-not-call-list)). A number you added by hand you can remove: `smitline do-not-call remove +1...`. |
 | Calling hours | `outside_calling_hours` | Calls ring only between 8 AM and 9 PM where the person is (`SMITLINE_CALLING_HOURS`), judged from the number's time zone. A number that spans zones, such as a mobile in Russia or Australia, rings while it is daytime in any of them. A brief with `afterHours: true` skips the check; set it only when the user confirms the person expects a call now. |
+| States | `state_not_allowed` | Numbers given out in Indiana, Louisiana, Minnesota and Montana are not called for now: those states' rules on automated calls may reach an ordinary call by an AI voice (`SMITLINE_BLOCKED_STATES`). Judged by area code, so someone who moved and kept their number is judged by the old state; toll-free numbers belong to no state. Your own phone can be there. |
+| What the call is for | `purpose_not_allowed` | With `SMITLINE_CALL_GUARD=on`, sales and marketing calls, political, fundraising and survey calls, debt collection, and calls that deceive or harm someone are refused: see [What a call is for](#what-a-call-is-for). |
 | Repeat calls | `too_many_calls_to_number`, `too_many_calls` | At most 5 calls to one number in 24 hours (`SMITLINE_MAX_CALLS_PER_NUMBER`) and 20 calls an hour (`SMITLINE_MAX_CALLS_PER_HOUR`), so a looping agent cannot ring someone again and again. A call that never reached the phone provider (refused when it started, or failed or canceled before it was dialed) does not count. |
 | Country allow-list | `destination_not_allowed` | With `SMITLINE_ALLOWED_CALLING_CODES` set, only those countries. |
 
 These checks are for a new call. While a call to a number is under way, another start for it dials nobody, whatever it asks: see [One call at a time](calls.md#one-call-at-a-time-to-a-number-or-a-meeting).
+
+### What a call is for
+
+Smitline is for calls you would make yourself. Before a phone call to someone else is dialed, a small model (`gpt-6-luna`, through OpenAI's [Decisions API](https://developers.openai.com/api/docs/guides/decisions)) reads the brief and says what the call is really for, in any language: your own errand, or selling, a campaign, collecting a debt, deceiving someone, or harming them. There is no list of banned words. The notes your agent sends during the call (`send_call_instruction`) are judged the same way, with the brief, so a call cannot start as one thing and turn into another. It takes about a quarter of a second and costs about $0.0001.
+
+`SMITLINE_CALL_GUARD` sets what an answer does:
+
+- `watch` (the default) refuses nothing and delays nothing. Each answer is a log line, `purpose checked`, with the call's id, the kind, how sure the model was, and whether `on` would have refused it, never what the call is about.
+- `on` refuses a call or a note the model is at least 70% sure about, with `purpose_not_allowed` and a sentence for the user. `POST /v1/calls/check` says so too.
+- `off` asks nothing.
+
+It is the installation's setting, not an owner's. If the model does not answer within a few seconds, the call goes ahead and the log says so (`purpose check did not answer`). Rehearsals, calls to your own phone, incoming calls and meetings are not judged.
+
+These checks do not make a call lawful: the caller is still responsible for consent and for the rules where the person is.
 
 Rehearsals ring only your own phone and skip these checks. Your own phone (`SMITLINE_OWNER_PHONE`) has no calling hours and no per-number limit. A meeting joined by phone gets these checks for its dial-in number, except calling hours and the call limits for a meeting platform's published dial-in number: see [Joining by phone](meetings.md#calling-hours-and-limits).
 
@@ -171,6 +187,8 @@ Set `SMITLINE_ACCEPT_INBOUND=1`, `SMITLINE_OWNER_NAME`, and optionally `SMITLINE
 | `SMITLINE_VOICEMAIL_MAX_SECONDS` | `60` | At a voicemail, the call hangs up at the latest this many seconds after the greeting's prompt, even if the agent is still talking; `0` turns this off. |
 | `SMITLINE_ALLOWED_CALLING_CODES` | any | Comma-separated country calling codes that may be dialed. |
 | `SMITLINE_CALLING_HOURS` | `08:00-21:00` | Hours, in the recipient's time, when calls may ring; `off` turns the check off. |
+| `SMITLINE_BLOCKED_STATES` | `IN,LA,MN,MT` | States whose numbers are not called: any of these four, or `off` for none. |
+| `SMITLINE_CALL_GUARD` | `watch` | What the check of [what a call is for](#what-a-call-is-for) does: `watch`, `on` or `off`. |
 | `SMITLINE_MAX_CALLS_PER_NUMBER` | `5` | Calls to one number per 24 hours; `0` turns the limit off. |
 | `SMITLINE_MAX_CALLS_PER_HOUR` | `20` | Outgoing calls per hour; `0` turns the limit off. |
 | `SMITLINE_ALLOW_PREMIUM_NUMBERS` | off | `1` allows premium-rate and satellite numbers. |
