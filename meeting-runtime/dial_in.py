@@ -44,7 +44,8 @@ from meeting_lifecycle import (
     says_goodbye,
 )
 from meeting_urls import zoom_link_passcode
-from phone_line import GOODBYE_POLL, OVERRUN_SECONDS, RING_SECONDS, PhoneSession
+from phone_goodbye import GOODBYE_POLL
+from phone_line import OVERRUN_SECONDS, RING_SECONDS, PhoneSession
 from phone_line import owner_settings as phone_owner_settings
 
 

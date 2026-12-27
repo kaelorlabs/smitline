@@ -94,6 +94,39 @@ TURN_QUESTION = {
 }
 
 
+# Asked once the line has gone quiet, whoever talked last (phone_goodbye.py), about how the call ends
+# (OVER_LINES): shown all of it, a "wait, one more thing" minutes ago kept the call open after the
+# next goodbyes. Tried on 132 made-up endings in nine languages (2026-12-26), most of them near misses
+# ("I'll take care of it", "bye, and what name is it under?").
+OVER_LINES = 3
+OVER_QUESTION = {
+    'type': 'choice',
+    'name': 'over',
+    'instructions': ('An AI assistant is on a phone call, and the line has just gone quiet. Where does '
+                     'the call stand? Judge by the meaning, in any language.'),
+    'choices': [
+        {'value': 'over', 'description': 'Finished: goodbyes were said. The assistant wished them a good '
+                                         'day or said goodbye in any form, and whatever the other side '
+                                         'said after that was only courtesy (thanks, no problem, you '
+                                         'too, bye).'},
+        {'value': 'open', 'description': 'Still going: no goodbye from the assistant yet (thanks or "I '
+                                         'will let them know" is not one), someone is asked, thinking, '
+                                         'checking or away for a moment, or the other side brought up '
+                                         'something new after the goodbye.'},
+    ],
+}
+# "Finished" with less than SURE, but this much, counts after a longer quiet.
+LEANS = 0.2
+
+
+def over_request(model, said):
+    """One decision about the end of the call: `said` is [(speaker, text)], most recent last."""
+    lines = [f"{'Assistant' if speaker == 'agent' else 'Other side'}: {text}"
+             for speaker, text in list(said)[-OVER_LINES:] if str(text or '').strip()]
+    return {'model': model, 'input': 'The call so far, most recent last:\n' + '\n'.join(lines),
+            'questions': [OVER_QUESTION]}
+
+
 def hold_judge_request(model, earlier, latest, also=(), questions=None):
     """One decision: `earlier` is [(speaker, text)] of the call so far, most recent last."""
     lines = [f"{'Assistant' if speaker == 'agent' else 'Line'}: {text}"
@@ -162,6 +195,19 @@ class HoldJudge:
             self._count(response)
             return next((item.get('choice') for item in response.get('answers') or ()
                          if item.get('name') == TURN_QUESTION['name']), None)
+        except Exception:
+            return None
+
+    async def is_over(self, said):
+        """How sure it is that both sides are done (OVER_QUESTION), from 1.0 to -1.0: sure that they
+        are not. None when it could not be judged."""
+        self.calls += 1
+        try:
+            response = await self._post(over_request(self.model, said))
+            self._count(response)
+            answer = next(item for item in response['answers'] if item.get('name') == OVER_QUESTION['name'])
+            sure = float(answer.get('confidence') or 0.0)
+            return sure if answer['choice'] == 'over' else -sure
         except Exception:
             return None
 

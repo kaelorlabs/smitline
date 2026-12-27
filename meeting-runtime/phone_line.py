@@ -20,11 +20,12 @@ from call_brief import CallBrief, default_voice, normalize_phone, validate_webho
 from barge_in import SpeechDetector, frame_level_db
 from call_costs import provider_price_from
 from meeting_lifecycle import (
-    GOODBYE_QUIET_SECONDS, machine_prompt, only_closing, says_goodbye, voicemail_prompt,
+    GOODBYE_QUIET_SECONDS, machine_prompt, only_closing, voicemail_prompt,
 )
 from call_hooks import CallRefused
 from call_hooks import LineNotReady as NotReady
 import ops_log
+from phone_goodbye import GOODBYE_POLL, GoodbyeMixin
 from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
 from phone_menu import LISTEN_FIRST_MS, MenuMixin
 from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
@@ -122,7 +123,6 @@ OPENING_REMINDERS = 3
 MAX_HANGUP_YIELDS = 2
 # After a goodbye: how often to look, and how recent a line from them still counts as talking
 # (transcripts arrive a little after the audio the detector hears).
-GOODBYE_POLL = 0.1
 GOODBYE_HEARD_SECONDS = 0.8
 # How often the wait to tell an answer at a pause looks (_tell_at_pause).
 TELL_POLL = 0.1
@@ -505,7 +505,7 @@ def voicemail_max_seconds(env):
     return seconds if math.isfinite(seconds) and seconds >= 0 else VOICEMAIL_MAX_SECONDS
 
 
-class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
+class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin):
     """One phone call bridged to GPT-Live. Its audio passes through here, so it can wait on hold
     with the voice switched off (phone_hold.py) and connect the owner's phone (phone_owner.py)."""
 
@@ -593,8 +593,6 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
         self._last_speaker = None
         self._unanswered = 0  # turns of ours in a row with no words from them
         self._agent_spoke_at = None
-        self._goodbye_watch = None
-        self._said_after_goodbye = ''
         # Answers waiting for a pause to be told (_tell_at_pause): what the voice said since each came.
         self._telling = {}
         # At a voicemail (see _after_voicemail): when its prompt was heard, when the call must end
@@ -623,6 +621,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
         self._init_menu()
         self._init_owner()
         self._init_reply()
+        self._init_goodbye()
 
     # Configuration -------------------------------------------------------
 
@@ -1251,13 +1250,11 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
                     if self.at_menu:
                         self._spawn(self._leave_menu())
                     self._watch_voicemail()
-                if self._goodbye_watch is not None:
-                    self._said_after_goodbye += delta
             if source == 'agent' and self._last_speaker == 'other':
                 self._person_spoke()  # their turn is over: was it a person?
             self._last_speaker = source
-            if source == 'agent' and says_goodbye(self._agent_latest):
-                self._watch_goodbye()
+            # Was it the last of it? (phone_goodbye.py)
+            self._goodbye_words(source, delta, event.get('start_ms'), event.get('end_ms'))
             if self.voicemail_heard:
                 self._voicemail_words(source, delta)
         if self.claims is not None:
@@ -1490,14 +1487,6 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
                 await self.hangup('hangup', disclose=False)  # nobody is there to hear it
                 return
 
-    def _watch_goodbye(self):
-        if self._machine_on and not self.voicemail_heard:
-            return  # nobody has answered yet: a goodbye to a recording ends nothing
-        if self._hanging_up or (self._goodbye_watch is not None and not self._goodbye_watch.done()):
-            return
-        self._said_after_goodbye = ''
-        self._goodbye_watch = self._spawn(self._after_goodbye())
-
     def _agent_speaking(self):
         if self.pacer is not None:
             return self.pacer.speech_pending()
@@ -1508,25 +1497,6 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin):
         recently = (self._other_spoke_at is not None
                     and time.monotonic() - self._other_spoke_at < GOODBYE_HEARD_SECONDS)
         return self.detector.speaking or recently
-
-    async def _after_goodbye(self):
-        """The agent said goodbye: once that has been heard and nobody has said anything for
-        GOODBYE_QUIET_SECONDS, hang up, without waiting for the backend's end_call. They can
-        say thanks or bye back; anything else carries the call on, and the model answers."""
-        quiet_since = None
-        while not self.finished.is_set() and not self._hanging_up:
-            await asyncio.sleep(GOODBYE_POLL)
-            if not says_goodbye(self._agent_latest) or not only_closing(self._said_after_goodbye):
-                return  # it said more, or they did: the next goodbye starts this again
-            if self._agent_speaking() or self._other_speaking():
-                quiet_since = None
-                continue
-            now = time.monotonic()
-            quiet_since = quiet_since or now
-            if now - quiet_since >= GOODBYE_QUIET_SECONDS:
-                self.ctx.event('call.goodbye_hangup')
-                self._start_hangup('hangup')
-                return
 
     def _watch_voicemail(self):
         """A voicemail prompt was heard: what the agent says next is its message."""

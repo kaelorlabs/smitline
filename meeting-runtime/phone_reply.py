@@ -12,7 +12,6 @@ import logging
 import time
 
 import ops_log
-from meeting_lifecycle import only_closing
 
 log = logging.getLogger('smitline.calls')
 
@@ -65,13 +64,13 @@ class ReplyMixin:
         if waited > ANSWER_DUE_SECONDS and (self._other_spoke_at or 0.0) < since - WORDS_LAG:
             return
         self._reply_times.append(int(waited * 1000))
-        if waited >= SLOW_REPLY_SECONDS and not self._quiet_is_right():
+        if waited >= SLOW_REPLY_SECONDS and not self._nobody_waits():
             self._slow_reply(waited, answered=True)
 
     def _reply_never_came(self, now):
         """The call is over. Were they still waiting to be answered?"""
         since, self._awaiting_reply_since = self._awaiting_reply_since, None
-        if (since is None or now - since < SLOW_REPLY_SECONDS or self._quiet_is_right()
+        if (since is None or now - since < SLOW_REPLY_SECONDS or self._nobody_waits()
                 or (self._other_spoke_at or 0.0) < since - WORDS_LAG):
             return
         self._slow_reply(now - since, answered=False)
@@ -84,15 +83,19 @@ class ReplyMixin:
 
     # The cue ------------------------------------------------------------------------------
 
+    def _nobody_waits(self):
+        return self._quiet_is_right() or self._call_over()
+
     def _quiet_is_right(self):
         """Whether the voice has a reason to say nothing: no person is waiting for it to talk."""
-        # After its goodbye, thanks or a bye need no answer. Anything else carries the call on.
-        saying_bye = (self._goodbye_watch is not None and not self._goodbye_watch.done()
-                      and only_closing(self._said_after_goodbye))
+        return bool(self._machine_on or self.voicemail_heard or self._pending_hangup is not None
+                    or self._not_talking_now())
+
+    def _not_talking_now(self):
+        """The call is not between the voice and whoever answered: a menu, a hold, the owner."""
         return bool(
-            not self.answers_all or self.asleep or self._hanging_up
-            or self._pending_hangup is not None or saying_bye or self.keying
-            or (self.at_menu and not self._opening_cut) or self._machine_on or self.voicemail_heard
+            not self.answers_all or self.asleep or self._hanging_up or self.keying
+            or (self.at_menu and not self._opening_cut)
             or self.holdbook.on_hold or self._waking is not None
             or (self.owner_leg or {}).get('state') in ('ringing', 'answering', 'connected')
             or self._connect == 'agreed')
@@ -132,7 +135,8 @@ class ReplyMixin:
                 talking = self.detector.speaking and now - heard < 2 * ANSWER_DUE_SECONDS
                 judging = bool(self._unjudged) or (self._judge_timer is not None
                                                    and not self._judge_timer.done())
-                if not talking and not judging and not hello:
+                # Goodbyes need no answer: the call ends (phone_goodbye.py), unless it is not over.
+                if not talking and not judging and not hello and not self._call_over():
                     if turn is None and quiet >= ANSWER_DUE_SECONDS - TURN_CHECK_AHEAD:
                         turn = self._spawn(self._whose_turn())
                     asked = turn is not None and turn.done()
