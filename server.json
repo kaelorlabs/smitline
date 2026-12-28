@@ -17,11 +17,11 @@
     "url": "https://github.com/kaelorlabs/smitline",
     "source": "github"
   },
-  "version": "0.3.24",
+  "version": "0.3.25",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/kaelorlabs/smitline:0.3.24",
+      "identifier": "ghcr.io/kaelorlabs/smitline:0.3.25",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {
