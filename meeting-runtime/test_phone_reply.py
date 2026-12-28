@@ -1,13 +1,16 @@
 """How long someone waits for the voice, and the cue when it says nothing (phone_reply.py)."""
 import asyncio
 import base64
+import re
 import tempfile
 import unittest
 from unittest import mock
 
 from call_brief import CallBrief
 from hold_judge import TURN_QUESTION, HoldJudge
+from phone_line import SILENCE_PROMPT_SECONDS
 from phone_prompts import opening_cue, voice_instructions
+import phone_reply
 from phone_reply import answer_cue
 from test_barge_in import QUIET, SPEECH
 from test_phone import FakeLive, PhoneHarness, brief, until
@@ -20,7 +23,8 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.h = PhoneHarness(self.temp.name)
         self.patches = [mock.patch('phone_reply.' + name, value) for name, value in
                         (('ANSWER_DUE_SECONDS', 0.4), ('TURN_CHECK_AHEAD', 0.2), ('WORDS_LAG', 0.05),
-                         ('ANSWER_POLL', 0.02))]
+                         ('ANSWER_POLL', 0.02), ('ANSWER_UNSURE_SECONDS', 0.8),
+                         ('STILL_TALKING_SECONDS', 0.8), ('WORDLESS_REPLY_SECONDS', 0.4))]
         self.patches += [mock.patch('phone_hold.JUDGE_QUIET', 0.05)]
         for patch in self.patches:
             patch.start()
@@ -59,6 +63,10 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
     def cues(self):
         return [text for _kind, text in self.live.appends if text == answer_cue()]
 
+    def voice_writes(self, text):
+        """A word of what the voice says next: it comes a moment before the sound of it."""
+        self.live.push({'type': 'session.output_transcript.delta', 'delta': text})
+
     def events(self, kind):
         return [e['data'] for e in self.h.service.events(self.record['id']) if e['type'] == kind]
 
@@ -94,6 +102,50 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         done = await self.end()
         self.assertNotIn('repliesCued', done['usage']['audio'])
 
+    async def test_a_voice_that_has_started_is_told_nothing(self):
+        # GPT-Live has no event for the start of a turn. The first word of its transcript is the
+        # earliest sign, before any sound: a note then would land on a reply that is on its way.
+        await self.call()
+        self.hears('Could I leave a message instead?')
+        await asyncio.sleep(0.1)
+        self.voice_writes('Sure,')
+        await asyncio.sleep(0.9)
+        self.assertEqual(self.cues(), [])
+        done = await self.end()
+        self.assertNotIn('repliesCued', done['usage']['audio'])
+
+    async def test_a_late_full_stop_is_not_the_start_of_an_answer(self):
+        await self.call()
+        self.hears('Yes?')
+        await asyncio.sleep(0.1)
+        self.voice_writes('.')  # of what it said before
+        await until(self.cues, 2)
+        await self.end()
+
+    async def test_the_note_is_silent_context(self):
+        # An appended instruction can interrupt speech in progress (OpenAI's guides), and the voice
+        # has answered one out loud. Silent context does neither when the voice starts just then.
+        await self.call()
+        self.hears('Hello?')
+        await until(self.cues, 2)
+        kinds = {kind for kind, text in self.live.appends if text == answer_cue()}
+        self.assertEqual(kinds, {'session.thinking.append'})
+        await self.end()
+
+    async def test_on_a_noisy_line_their_words_say_when_they_stopped(self):
+        # Sound that never stops is them talking on only for a while: with no new words it is noise.
+        with mock.patch('phone_reply.STILL_TALKING_SECONDS', 0.9), \
+                mock.patch('phone_reply.ANSWER_UNSURE_SECONDS', 3.0):
+            session = await self.call()
+            self.line([QUIET] * 5 + [SPEECH] * 20)
+            self.hears('Hello?')
+            await asyncio.sleep(0.65)
+            self.assertTrue(session.detector.speaking)
+            self.assertEqual(self.cues(), [])  # on a quiet line it would have come by now
+            await until(self.cues, 2)
+            self.assertEqual(self.h.judge.turns, [('Hello?', 'agent')])  # and whose turn was asked
+            await self.end()
+
     async def test_someone_thinking_or_a_recording_is_left_alone(self):
         await self.call()
         for turn in ('them', 'nobody'):
@@ -104,7 +156,7 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cues(), [])
         await self.end()
 
-    async def test_when_nobody_can_tell_the_voice_gets_twice_as_long(self):
+    async def test_when_nobody_can_tell_the_voice_gets_longer(self):
         await self.call()
         self.h.judge.whose = None
         self.hears('Well now')
@@ -217,7 +269,9 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events('call.slow_reply'), [])
 
     async def test_a_noise_without_words_is_not_a_turn(self):
-        with mock.patch('phone_reply.SLOW_REPLY_SECONDS', 0.7):
+        # However long the voice is given to answer: words take about a second to arrive.
+        with mock.patch('phone_reply.SLOW_REPLY_SECONDS', 0.7), \
+                mock.patch('phone_reply.ANSWER_DUE_SECONDS', 3.0):
             await self.call()
             self.line([QUIET] * 5 + [SPEECH] * 20 + [QUIET] * 25)
             await asyncio.sleep(0.8)
@@ -263,9 +317,24 @@ class OpeningQuestionTests(unittest.TestCase):
 
 
 class AnswerCueTests(unittest.TestCase):
-    def test_only_an_outgoing_call_has_something_to_find_out(self):
-        self.assertIn('ask what you are calling to find out', answer_cue())
-        self.assertNotIn('calling to find out', answer_cue(inbound=True))
+    def test_it_says_that_they_wait_and_not_what_to_say(self):
+        # One plain sentence, the same on every call. What to say is the voice's: a note that
+        # offered it words was followed by a voice that had an answer of its own.
+        cue = answer_cue()
+        self.assertEqual(len(re.findall(r'[.!?:;]', cue)), 1)
+        self.assertNotIn('"', cue)
+        words = set(re.findall(r'[a-z]+', cue.lower()))
+        self.assertFalse(words & {'say', 'ask', 'tell', 'answer', 'repeat', 'apologize', 'if', 'or'})
+
+    def test_it_comes_after_any_ordinary_reply_and_before_the_quiet_line_check(self):
+        # Left alone the voice starts within 2 or 3 seconds, now and then after 4 or 5.
+        self.assertGreaterEqual(phone_reply.ANSWER_DUE_SECONDS, 5.0)
+        self.assertLess(phone_reply.TURN_CHECK_AHEAD, 1.0)
+        self.assertLessEqual(phone_reply.STILL_TALKING_SECONDS, phone_reply.ANSWER_DUE_SECONDS)
+        self.assertGreater(phone_reply.ANSWER_UNSURE_SECONDS, phone_reply.ANSWER_DUE_SECONDS)
+        # A voice told at the latest has a few seconds to answer before it is asked whether they
+        # are still there (phone_line._watch): the two never come together.
+        self.assertGreaterEqual(SILENCE_PROMPT_SECONDS - phone_reply.ANSWER_UNSURE_SECONDS, 3.0)
 
 
 class WhoseTurnTests(unittest.IsolatedAsyncioTestCase):
