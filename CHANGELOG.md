@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.25 — 2026-12-28
 
 - **One rule against guessing, in every call.** The rule was spread over three places in the voice's instructions, and its backend had it only with background notes. It is one sentence now, always there: say only what the brief, the notes or the call supports. Anything else goes to the backend, which passes it to your agent with `canDo`, and otherwise says that it does not know and that you will follow up. In simulated calls the backend guesses less; the voice can still agree by itself to something a question takes for granted.
 - **A call can leave no voicemail.** With `leaveVoicemail: false` in the brief (CLI `--no-voicemail`), a call that reaches a voicemail hangs up without a word, and the result says "Reached voicemail; no message was left." Written as a wish in the notes, this was up to the voice; now Smitline does it. The small model that tells a person from a hold queue also tells a voicemail, in any language, from a person, a call screener and a phone menu, and Smitline only ends the call when it is sure; someone who picks up during the greeting is answered. A message is still left by default. The call card, the control panel and the CLI now say "Reached voicemail" instead of "Left a voicemail", and the card has a new address, `ui://smitline/call-card-v6.html`.
