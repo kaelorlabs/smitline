@@ -98,8 +98,7 @@ class ReplyMixin:
             not self.answers_all or self.asleep or self._hanging_up or self.keying
             or (self.at_menu and not self._opening_cut)
             or self.holdbook.on_hold or self._waking is not None
-            or (self.owner_leg or {}).get('state') in ('ringing', 'answering', 'connected')
-            or self._connect == 'agreed')
+            or (self.owner_leg or {}).get('state') in ('ringing', 'answering', 'connected'))
 
     def _answer_soon(self):
         """They said something: see that it is answered."""
