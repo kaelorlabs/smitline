@@ -129,6 +129,14 @@ class GuideTests(unittest.TestCase):
                      'do_not_call', 'high_cost_number', 'dialIn', 'not_reached', 'voicemail'):
             self.assertIn(code, trouble)
 
+    def test_troubleshooting_explains_the_phone_tunnel_where_there_is_one(self):
+        # The name is the one a failed call's error starts with, and that error says the rest.
+        from tunnel import TunnelPending
+        trouble = how_to.guide('troubleshooting', {})['text']
+        self.assertIn(f'{TunnelPending.__name__}): retry in a few minutes; do not restart', trouble)
+        own = how_to.guide('troubleshooting', {'SMITLINE_PUBLIC_URL': 'https://calls.example.com'})['text']
+        self.assertNotIn('Tunnel', own)
+
     def test_a_hooks_answer_replaces_the_text_the_links_or_both(self):
         found = how_to.guide('overview', {})
         self.assertIs(how_to.checked_change(found, None), found)

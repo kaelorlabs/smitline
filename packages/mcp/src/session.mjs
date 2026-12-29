@@ -391,7 +391,7 @@ export function nextStep(record) {
   if (!record || typeof record !== 'object' || typeof record.id !== 'string' || typeof record.status !== 'string') return undefined;
   if (TERMINAL_STATUSES.has(record.status)) {
     const told = record.status === 'failed'
-      ? 'The call failed: tell the user what went wrong, in plain words.'
+      ? 'The call failed: tell the user what went wrong, in plain words. For a setup or connection problem, how_to_smitline (topic troubleshooting) says what to do about it.'
       : 'The call has ended: tell the user the outcome in plain words.';
     const open = Array.isArray(record.result?.openRequests) ? record.result.openRequests.length : 0;
     const messages = Array.isArray(record.result?.messages) && record.result.messages.length
