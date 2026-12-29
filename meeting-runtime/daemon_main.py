@@ -91,14 +91,19 @@ def build_call_service(project_root, data_root, daemon, lines=None, gateway_port
     return service
 
 
+# Between looks for a quick tunnel address that Cloudflare has not published yet. Each look waits too.
+INBOUND_RETRY_SECONDS = 30.0
+
+
 async def configure_inbound(service, *, twilio_factory=None, log=print):
     """With inbound calls on, point the Twilio number at this gateway's current address.
 
-    A laptop's quick-tunnel address changes on every start, so this runs at startup.
+    A laptop's quick-tunnel address changes on every start, so this runs at startup. An address
+    Cloudflare has not published yet is waited for: nothing would set the number later.
     """
     from call_hooks import MissingCredentials
     from twilio_client import TwilioError, client_for
-    from tunnel import TunnelError
+    from tunnel import TunnelError, TunnelPending
     try:
         creds = service.hooks.credentials('local', 'twilio')
         number = creds.get('twilioNumber') or ''
@@ -106,7 +111,16 @@ async def configure_inbound(service, *, twilio_factory=None, log=print):
             log('incoming calls need TWILIO_FROM_NUMBER, a number you bought in Twilio; '
                 'a verified caller ID cannot receive calls', flush=True)
             return False
-        base = (await service.public_url.get()).rstrip('/')
+        waiting = False
+        while True:
+            try:
+                base = (await service.public_url.get()).rstrip('/')
+                break
+            except TunnelPending as error:
+                if not waiting:
+                    log(f'incoming calls are waiting for the phone tunnel: {error}', flush=True)
+                waiting = True
+                await asyncio.sleep(INBOUND_RETRY_SECONDS)
         client = (twilio_factory or client_for)(creds)
         await client.set_incoming_voice_url(number, f'{base}/twilio/inbound')
     except (MissingCredentials, TunnelError, TwilioError, OSError) as error:

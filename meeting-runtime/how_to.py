@@ -181,6 +181,8 @@ def _troubleshooting(settings):
         'What the call is for (purpose_not_allowed): no sales, campaign or debt collection calls, or '
         'calls that deceive or harass.',
         'Missing setup: the refusal names the key or setting to add with smitline setup.',
+        *([] if settings.get('SMITLINE_PUBLIC_URL') else [
+            'Phone tunnel not ready (TunnelPending): retry in a few minutes; do not restart Smitline.']),
         'Google Meet turning guests away: with the invitation\'s phone number and PIN (dialIn), '
         'Smitline joins by phone.',
         'A meeting still connecting: joining by its link can take a minute or two.',

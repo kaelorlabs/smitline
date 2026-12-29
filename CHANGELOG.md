@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A phone tunnel is kept while Cloudflare publishes its address.** Since mid-December new quick tunnels can take many minutes to appear in DNS (13 to 14 when measured on 2026-12-29). Smitline waited 45 seconds, dropped the tunnel and started another, which began the wait again, so every call failed. Now the tunnel stays open for up to 45 minutes, a call that finds it unpublished says so and how long it has waited, and a later call uses it as soon as it works. With incoming calls on, the number is set once the address is published, not given up on at startup.
+- **Agents can explain a phone connection problem.** `how_to_smitline` (topic `troubleshooting`) now says to retry, not restart, when the phone tunnel is not ready. A failed call's `next` points there.
+
 ## 0.3.25 — 2026-12-28
 
 - **One rule against guessing, in every call.** The rule was spread over three places in the voice's instructions, and its backend had it only with background notes. It is one sentence now, always there: say only what the brief, the notes or the call supports. Anything else goes to the backend, which passes it to your agent with `canDo`, and otherwise says that it does not know and that you will follow up. In simulated calls the backend guesses less; the voice can still agree by itself to something a question takes for granted.
