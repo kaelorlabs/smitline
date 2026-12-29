@@ -64,7 +64,7 @@ Use **Clear saved context** when the material should no longer be available. Thi
 
 The console reports the join stage, platform microphone state, listening state, and runtime log. Admit **Smitline AI** from the waiting room when prompted. It listens continuously but is instructed to respond only when directly addressed, explicitly assigned a task, or able to make an important factual correction. GPT-Live decides how to handle conversational pauses, backchannels, and interruptions; the virtual microphone transports its output without adding a local turn-taking delay.
 
-The platform may display Smitline as unmuted because the runtime keeps the browser audio connection stable. No audio is transmitted while the local gate is closed. If a host or participant mutes Smitline in Zoom, Teams, or Google Meet, that mute is respected and the runtime will not override it automatically. In Zoom, a host who has disabled self-unmute can click **Ask to unmute** on Smitline's tile; it accepts that explicit request.
+The platform may display Smitline as unmuted because the runtime keeps the browser audio connection stable. No audio is transmitted while the local gate is closed. If a host or participant mutes Smitline in Zoom, Teams, or Google Meet, that mute is respected and the runtime will not override it automatically. In Zoom, a host who has disabled self-unmute can click **Ask to unmute** on Smitline's tile; it accepts that explicit request. When someone in the meeting asks Smitline to mute, it mutes itself, and the console shows the microphone as "muted (by itself, when asked)"; it unmutes when asked to or when it answers someone.
 
 **Open meeting view** shows the container's browser. The view opens with a token made for each start of the container: the console asks for the address when you click. Stop Smitline from the console before starting another meeting or changing configuration. Starting a new voice session clears the voice model's conversation memory.
 
@@ -91,7 +91,7 @@ It reads `.env.meeting`, checks the configuration with `python3`, and builds and
 
 - If the console does not answer, check `docker ps` for the `smitline` container and `docker logs smitline`. From a checkout, run `npm install` and confirm Node.js 22 or later is active.
 - If the checks report Docker unavailable, start Docker (Docker Desktop, or the Docker Engine service inside WSL) and rerun the checks.
-- If the participant is silent, address it directly with a question or task and inspect `floorState`, `microphoneState`, the runtime log, and health state. If the platform microphone was externally muted, unmute it through the meeting UI before expecting audio; in Zoom the host can click **Ask to unmute** on its tile.
+- If the participant is silent, address it directly with a question or task and inspect `floorState`, `microphoneState`, the runtime log, and health state. If the platform microphone was externally muted, unmute it through the meeting UI before expecting audio; in Zoom the host can click **Ask to unmute** on its tile. If it muted itself because someone asked, ask it to unmute or ask it a question.
 - If the meeting does not admit the participant, inspect the browser viewer for a waiting-room, sign-in, passcode, or host-removal message.
 - If supplied context is not used, add the source before starting the meeting or restart the participant after changing sources.
 

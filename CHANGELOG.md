@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Asked to mute, Smitline mutes itself in a meeting.** "Mute yourself" did nothing: the voice said it would, and the platform's microphone stayed open, because only the start and the end of a meeting ever pressed that button. Now it finishes what it is saying, mutes on Zoom, Teams, Google Meet or its own room, and the meeting shows it muted. It unmutes when someone asks it to, and when it answers someone who speaks to it while muted, as a person does; nothing of that answer is lost while the button is pressed. The voice asks its backend for this with a new `set_microphone` tool. In simulated meetings the voice sometimes said "muting now" and asked for nothing, so after each reply a small model also reads that one exchange, in any language, and Smitline mutes when it was asked to. A microphone that a host or participant muted is still never opened by Smitline: asked to unmute then, it says that the host muted it. `/health` has `microphoneMutedBy` (`self` or `host`), the archive has `microphone_muted` and `microphone_unmuted` events, and the console shows "muted (by itself, when asked)". A meeting joined by phone has no microphone to mute, so nothing changes there.
+
 ## 0.3.25 — 2026-12-28
 
 - **One rule against guessing, in every call.** The rule was spread over three places in the voice's instructions, and its backend had it only with background notes. It is one sentence now, always there: say only what the brief, the notes or the call supports. Anything else goes to the backend, which passes it to your agent with `canDo`, and otherwise says that it does not know and that you will follow up. In simulated calls the backend guesses less; the voice can still agree by itself to something a question takes for granted.
