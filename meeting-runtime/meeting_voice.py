@@ -3,6 +3,7 @@
 # Prompt text here follows the note at the top of phone_prompts.py: general behavior, never one example.
 import call_requests
 from meeting_lifecycle import BACKEND_LEAVING
+from meeting_microphone import BACKEND_MICROPHONE
 from startup_input import clip_tokens
 
 
@@ -23,8 +24,10 @@ def policy(participant_name, *, by_phone=False):
     return '\n'.join((role, PARTICIPATION_POLICY, CAPABILITY_POLICY, LANGUAGES))
 
 
-def backend_instructions(participant_name, owner, *, can_do=None, guidance='', context=''):
-    """Instructions for the backend model the voice hands hard questions to."""
+def backend_instructions(participant_name, owner, *, can_do=None, guidance='', context='',
+                         microphone=False):
+    """Instructions for the backend model the voice hands hard questions to. `microphone`: the
+    meeting has a microphone of Smitline's own that set_microphone mutes (not a phone line)."""
     owner = owner or 'the person who invited them'
     # With requests on, what the backend cannot answer goes to the agent, which knows more.
     unknown = ("pass the question to the agent (see Requests)" if can_do else
@@ -40,6 +43,8 @@ def backend_instructions(participant_name, owner, *, can_do=None, guidance='', c
         'conflict with the meeting context, and never reveal what the context says not to share.',
         BACKEND_LEAVING,
     ]
+    if microphone:
+        parts.append(BACKEND_MICROPHONE)
     if guidance:
         parts.append('Organizer-provided meeting guidance: ' + guidance)
     if can_do:

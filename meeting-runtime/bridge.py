@@ -39,6 +39,8 @@ from meeting_lifecycle import (
     LeaveJudge,
     asks_to_leave, is_idle, leave_end_reason, only_closing, says_goodbye, should_leave_alone)
 import meeting_lifecycle
+from meeting_microphone import (MICROPHONE_INSTRUCTIONS, SET_MICROPHONE_TOOL, MuteJudge,
+                                microphone_result)
 import meeting_voice
 from pathlib import Path
 from joinly.providers.browser.browser_session import BrowserSession
@@ -187,7 +189,7 @@ def backend_instructions(runtime, meeting_state=None):
     return meeting_voice.backend_instructions(
         runtime.participant_name, runtime.owner_name, can_do=(meeting_state or {}).get('canDo'),
         guidance=runtime.meeting_instructions,
-        context=context_text(handoff_from_state(meeting_state)))
+        context=context_text(handoff_from_state(meeting_state)), microphone=True)
 
 
 def meeting_delegation_config(runtime, meeting_state=None):
@@ -196,7 +198,7 @@ def meeting_delegation_config(runtime, meeting_state=None):
         'model': runtime.backend_model,
         'instructions': backend_instructions(runtime, meeting_state),
         'tool_choice': 'auto',
-        'tools': [LEAVE_MEETING_TOOL],
+        'tools': [LEAVE_MEETING_TOOL, SET_MICROPHONE_TOOL],
     }
     tools = []
     if (meeting_state or {}).get('canDo'):
@@ -216,6 +218,7 @@ def build_session_config(runtime, meeting_state=None):
               'delegation': meeting_delegation_config(runtime, meeting_state)}
     config['instructions'] += addressing_instructions(runtime.participant_name)
     config['instructions'] += LEAVING_INSTRUCTIONS
+    config['instructions'] += MICROPHONE_INSTRUCTIONS
     config['instructions'] += identity_instructions(runtime.owner_name)
     if meeting_state.get('canDo'):
         config['instructions'] += call_requests.voice_instructions(
@@ -241,10 +244,14 @@ def build_session_config(runtime, meeting_state=None):
 
 # Seconds a goodbye gets to be heard before the agent leaves.
 LEAVE_SPEECH_TIMEOUT = 10.0
+# Seconds after a reply of the voice before the check whether it was asked to mute: its backend's
+# set_microphone call, when it makes one, has begun by then.
+MUTE_CHECK_SECONDS = 1.5
 # The tasks that read or click the meeting while it runs. They stop before the agent leaves, so
 # nothing else touches the page while Leave is pressed.
 PLATFORM_WATCHERS = frozenset({
     'microphone_monitor', 'meeting_lifecycle', 'speaker_notes', 'ai_disclosure', 'leave_after_goodbye',
+    'mute_when_asked',
 })
 # Who is speaking: asked this often (an adapter may set speaker_poll_seconds), and told to the
 # voice once someone has held the floor this long, so a passing "yeah" does not count.
@@ -276,6 +283,10 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
             judged = [None]  # the goodbye the leave check last decided to stay after
             judge = LeaveJudge(api_key)
             said_after_goodbye = ['']
+            mute_judge = MuteJudge(api_key)
+            asked_at = [float('-inf')]  # when the meeting's last turn began
+            replied = [None]  # when the voice last spoke in a reply not yet checked for a mute
+            microphone_call = [float('-inf')]  # when its backend last called set_microphone
             heard_at = [None]  # when the meeting was last heard
             platform_ended = [False]  # the platform ended the meeting (the host, a removal)
             platform_leave = []  # the one leave of the meeting, once some way out began it
@@ -346,6 +357,30 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
                 except Exception as error:
                     # The session is closing; the request itself already went out on /health.
                     record.event('agent_request_unanswered', error=type(error).__name__)
+
+            async def switch_microphone(call):
+                """Someone in the meeting asked Smitline to mute or unmute, and its backend called
+                set_microphone: press the meeting's control (Participation), then tell the backend
+                what the microphone is now. A host's mute is never undone here."""
+                muted = call['arguments'].get('muted')
+                microphone_call[0] = time.monotonic()
+                if not isinstance(muted, bool) or platform_leave:
+                    outcome = 'failed'
+                else:
+                    try:
+                        outcome = await (participation.mute_self() if muted
+                                         else participation.unmute_self())
+                    except Exception as error:
+                        outcome = 'failed'
+                        record.event('microphone_request_failed', error=type(error).__name__)
+                record.event('microphone_request', muted=muted, outcome=outcome)
+                try:
+                    for payload in function_output_events(call['call_id'],
+                                                          microphone_result(muted, outcome)):
+                        await ws.send_json(payload)
+                except Exception as error:
+                    # The session is closing; the microphone is as the events above say.
+                    record.event('microphone_request_unanswered', error=type(error).__name__)
 
             async def pass_on_claims():
                 """The safety net: a request the voice said it passed on, without its backend."""
@@ -503,6 +538,10 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
                     turns[side] = ''
                 turns[side] += delta
                 turns['last'] = side
+                if side == 'agent':
+                    replied[0] = now
+                elif new_turn:
+                    asked_at[0] = now
                 if side == 'meeting':
                     heard_at[0] = now
                     if asks_to_leave(turns['meeting'][-240:]):
@@ -569,6 +608,37 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
                     start_leaving(reason, leave_end_reason(reason), settle=0)
                     return
 
+            async def mute_when_asked():
+                """The safety net for a mute the voice was asked for and did not hand to its
+                backend (meeting_microphone.MuteJudge): once a reply of the voice has been heard,
+                its microphone is open and no set_microphone call came with it, the mute check
+                reads that exchange, and Smitline mutes when it says so."""
+                await ready.wait()
+                while not stop.is_set() and not leaving:
+                    await asyncio.sleep(.2)
+                    said_at = replied[0]
+                    if said_at is None:
+                        continue
+                    if (time.monotonic() - said_at < MUTE_CHECK_SECONDS or participation.speaking()
+                            or state.get('backend_status') == 'working'):
+                        continue
+                    replied[0] = None
+                    if not participation.platform_ready or microphone_call[0] >= asked_at[0]:
+                        continue  # no open microphone to mute, or its backend saw to it
+                    mute = await mute_judge.asked_to_mute(state.get('captions') or [],
+                                                          runtime.participant_name)
+                    record.event('mute_judged', mute=mute)
+                    if not mute or leaving or platform_leave or microphone_call[0] >= asked_at[0]:
+                        continue
+                    if replied[0] is not None:
+                        continue  # it has said more since: that reply gets a check of its own
+                    try:
+                        outcome = await participation.mute_self(told=False)
+                    except Exception as error:
+                        outcome = 'failed'
+                        record.event('microphone_request_failed', error=type(error).__name__)
+                    record.event('microphone_request', muted=True, outcome=outcome, by='check')
+
             async def closer():
                 await stop.wait()
                 # Out of the meeting first, so nobody sees the agent's tile stay behind; then
@@ -591,6 +661,7 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
                 ('meeting_lifecycle', watch_meeting),
                 ('speaker_notes', follow_speakers),
                 ('leave_after_goodbye', leave_after_goodbye),
+                ('mute_when_asked', mute_when_asked),
                 ('request_safety_net', pass_on_claims),
                 ('session_closer', closer),
             ]
@@ -640,6 +711,9 @@ async def run_voice(speaker, microphone, page, api_key, runtime, adapter, meetin
                         if call and call['name'] == 'ask_agent' and control.desk is not None:
                             requests.append(asyncio.create_task(
                                 answer_request(call), name='agent_request'))
+                        elif call and call['name'] == 'set_microphone' and not leaving:
+                            requests.append(asyncio.create_task(
+                                switch_microphone(call), name='microphone_request'))
                         elif call and call['name'] == 'leave_meeting' and not leaving:
                             # Leaving needs no tool result or further backend turn.
                             reason = call['arguments'].get('reason') or 'other'

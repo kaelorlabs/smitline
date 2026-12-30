@@ -455,6 +455,7 @@ test('start_call and wait_for_call results start with what to do next', async ()
   assert.match(result.next, /Pass on result\.messages too/);
   result = await wait({ id: callId, status: 'failed', error: 'The call could not be placed.' });
   assert.match(result.next, /^The call failed: tell the user what went wrong/);
+  assert.match(result.next, /how_to_smitline \(topic troubleshooting\)/);
   // A hint the daemon sent is replaced, still first.
   result = await wait({ next: 'stale', ...live() });
   assert.notEqual(result.next, 'stale');

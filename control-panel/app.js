@@ -125,7 +125,8 @@ function renderStatus(status) {
   $('#signal-message').textContent = message;
   $('#signal-detail').textContent = detail;
   $('#signal-stage').className = `signal-stage ${live ? 'active' : ''} ${health.error || phase.includes('error') || phase === 'needs_attention' ? 'error' : ''}`;
-  $('#mic-state').textContent = health.microphoneState || '—';
+  $('#mic-state').textContent = (health.microphoneState || '—')
+    + (health.microphoneMutedBy === 'self' ? ' (by itself, when asked)' : '');
   $('#floor-state').textContent = (health.floorState || '—').replaceAll('_', ' ');
   const cameraState = health.cameraState || (health.cameraEnabled === false ? 'off' : '—');
   $('#camera-state').textContent = health.degradedReason

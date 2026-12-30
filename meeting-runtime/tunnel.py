@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socket
+import time
 from urllib.parse import urlsplit
 
 
@@ -21,8 +22,16 @@ DEFAULT_IMAGE = 'cloudflare/cloudflared:2026.9.3'
 # The first run may pull the Docker image; a fresh address can take a few seconds to resolve.
 START_TIMEOUT = 90.0
 PROBE_TIMEOUT = 45.0
-# A quick tunnel that never becomes reachable is replaced by a fresh one this many times.
+# A quick tunnel that has an address but does not answer there is replaced, up to this many in all.
 QUICK_TUNNEL_ATTEMPTS = 2
+# Cloudflare can take many minutes to publish a new tunnel's address (13 to 14 when measured on
+# 2026-12-29; cloudflared issue 1835). A fresh tunnel starts that wait again, so one whose address
+# is not published yet stays open for later calls, for this long since it registered.
+PUBLISH_LIMIT = 45 * 60.0
+# What reachable() reports when public DNS has no address for the name.
+UNPUBLISHED = 'its address is not in public DNS yet'
+# An address published while it is being checked gets at least this long to start answering.
+PUBLISHED_GRACE = 15.0
 # Before reuse, a running quick tunnel must still answer within this long.
 REUSE_PROBE_TIMEOUT = 6.0
 # Public DNS over HTTPS (JSON form), asked in order: Cloudflare, then Google.
@@ -47,6 +56,16 @@ class TunnelError(RuntimeError):
 
 class TunnelBlocked(TunnelError):
     """The network does not let cloudflared reach Cloudflare: retrying here will not help."""
+
+
+class TunnelPending(TunnelError):
+    """The tunnel is open, but Cloudflare has not published its address yet: trying again later
+    uses the same tunnel. The text is kept under 200 characters, as a failed call keeps."""
+
+    def __init__(self, waited):
+        super().__init__(f"Cloudflare has not published this phone tunnel's address yet ({int(waited // 60)} min "
+                         'so far, can take 15 or more). It stays open: try again in a few minutes, '
+                         'or set SMITLINE_PUBLIC_URL.')
 
 
 def dns_answers(data):
@@ -118,22 +137,29 @@ async def reachable(url, timeout, problems=None):
     Each round asks both this computer's DNS and public DNS. The phone provider resolves
     a new trycloudflare.com name within seconds, but a home router's resolver can take
     minutes and remembers the miss, which would fail a tunnel that works. The last reason
-    it did not answer is appended to `problems`.
+    it did not answer is appended to `problems`: UNPUBLISHED when neither knows the name.
     """
     host = urlsplit(url).hostname
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     last = None
+    unpublished = False
     while True:
         last = await answers(url)
         if last is None:
             return True
         addresses = await public_addresses(host)
         if addresses:
+            if unpublished:
+                unpublished = False
+                deadline = max(deadline, loop.time() + PUBLISHED_GRACE)
             through_public = await answers(url, addresses)
             if through_public is None:
                 return True
             last = f'{through_public} through public DNS'
+        elif not last.startswith('HTTP '):
+            last = UNPUBLISHED
+            unpublished = True
         if loop.time() + 1 >= deadline:
             if problems is not None and last:
                 problems.append(last)
@@ -162,7 +188,7 @@ PROGRAM_SETTINGS = ('SMITLINE_CLOUDFLARED', 'SMITLINE_CLOUDFLARED_IMAGE')
 class PublicUrl:
     def __init__(self, environ, local_port, *, spawn=None, which=shutil.which,
                  timeout=START_TIMEOUT, probe=None, probe_timeout=PROBE_TIMEOUT,
-                 attempts=QUICK_TUNNEL_ATTEMPTS, log=print, own_environ=None):
+                 attempts=QUICK_TUNNEL_ATTEMPTS, log=print, own_environ=None, clock=time.time):
         self._environ = environ
         # The daemon's own environment, the only one PROGRAM_SETTINGS are read from.
         self._own = os.environ if own_environ is None else own_environ
@@ -178,6 +204,11 @@ class PublicUrl:
         self._lock = asyncio.Lock()
         self._process = None
         self._url = None
+        # The running tunnel's address while it has never answered, and when it registered. The
+        # clock is the wall clock, which goes on while the computer sleeps.
+        self._pending = None
+        self._registered_at = None
+        self._clock = clock
         self._reader = None
         self._last_error = None
 
@@ -246,16 +277,25 @@ class PublicUrl:
                 self._log(f'quick tunnel {self._url} stopped answering ({why}); starting a fresh one', flush=True)
                 self._url = None
             for attempt in range(1, self.attempts + 1):
-                url, problem = await self._start_locked()
+                if attempt > 1 or not self._waiting():
+                    await self._start_locked()
+                url, problem = await self._probe_locked()
                 if url:
-                    self._url = url
                     return url
+                if problem == UNPUBLISHED and self._waiting():
+                    raise TunnelPending(self._clock() - self._registered_at)
                 self._log(f'quick tunnel attempt {attempt} failed: {problem}', flush=True)
+                await self._stop_locked()
             raise TunnelError(f'The Cloudflare quick tunnel did not become reachable ({problem}); '
                               'check the network, or set SMITLINE_PUBLIC_URL.')
 
+    def _waiting(self):
+        """True while a tunnel is open whose address may still be published."""
+        return (self._pending is not None and self._process is not None and self._process.returncode is None
+                and self._clock() - self._registered_at < PUBLISH_LIMIT)
+
     async def _start_locked(self):
-        """Start a fresh quick tunnel: (url, None) once reachable, else (None, why not)."""
+        """Start a fresh quick tunnel and wait until it registers; _probe_locked() checks it."""
         await self._stop_locked()
         command = self.command()
         if command is None:
@@ -276,12 +316,20 @@ class PublicUrl:
             await self._stop_locked()
             raise
         self._reader = asyncio.create_task(self._drain())
+        self._pending = url
+        self._registered_at = self._clock()
+
+    async def _probe_locked(self):
+        """Wait for the running tunnel to answer: (url, None) once it does, else (None, why not)."""
+        url = self._pending
         problems = []
         if await self._probe(url + '/healthz', self.probe_timeout, problems):
+            self._pending = None
+            self._url = url
             self._log(f'quick tunnel ready: {url}', flush=True)
             return url, None
-        await self._stop_locked()
-        return None, f'{url} did not answer: {problems[-1] if problems else "no reply"}'
+        problem = problems[-1] if problems else 'no reply'
+        return None, problem if problem == UNPUBLISHED else f'{url} did not answer: {problem}'
 
     async def _remove_stale_container(self):
         """A daemon that was killed can leave its tunnel container running under our name."""
@@ -334,6 +382,7 @@ class PublicUrl:
     async def _stop_locked(self):
         process, self._process = self._process, None
         self._url = None
+        self._pending = None
         if self._reader is not None:
             self._reader.cancel()
             self._reader = None

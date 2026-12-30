@@ -18,11 +18,11 @@ Smitline runs on your computer with your own keys. There is no Smitline server: 
 - **The meeting view opens with a token made for each start.** The token is kept in a private file (`.smitline/meeting-view-token`) and the container's environment, and the console's **Open meeting view** asks for the address with its session token. The VNC server behind the view listens inside the container only. The token travels in the address's fragment, which browsers never send to a server or in a `Referer`, and it stops working when the container stops.
 - **`/health` answers requests to `localhost` or an IP address,** for meetings and the sign-in browser alike. On a machine of its own it takes the meeting's token instead.
 - **`.env` never chooses a program to run.** `SMITLINE_CLOUDFLARED` and `SMITLINE_CLOUDFLARED_IMAGE` are read only from the environment Smitline starts with (`docker run -e`, or your shell).
-- **Operator mute is authoritative.** Smitline does not unmute itself after a host or participant mute. It accepts only an explicit host request, such as Zoom's "Ask to unmute".
+- **Operator mute is authoritative.** Smitline does not unmute itself after a host or participant mute. It accepts only an explicit host request, such as Zoom's "Ask to unmute". It mutes itself when someone in the meeting asks, and that mute alone it opens again: when asked to, or to answer someone who speaks to it. Anyone in the meeting can ask; nobody can make it open a microphone that a host muted.
 
 ## Data and privacy
 
-- **OpenAI:** call and meeting audio goes to GPT-Live. The backend model receives the brief, the context, and the questions GPT-Live hands it; with web search on, it can search the web. After a phone call, a summary model reads the transcript. These use your account's billing.
+- **OpenAI:** call and meeting audio goes to GPT-Live. The backend model receives the brief, the context, and the questions GPT-Live hands it; with web search on, it can search the web. After a phone call, a summary model reads the transcript. In a meeting, a small model reads the last exchange after each reply of the voice, to tell whether it was asked to mute (the mute check). These use your account's billing.
 - **Phone provider:** calls go through your SignalWire or Twilio account. The provider is not asked to record: a recorded call is recorded by Smitline itself, as the audio passes through, and kept on this computer with the call (see [phone calls](phone.md)).
 - **Local storage:** see [retention and deletion](architecture.md#retention-and-deletion). Transcripts, call records, profiles, and context are gitignored.
 

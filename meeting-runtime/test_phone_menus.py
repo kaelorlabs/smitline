@@ -1367,7 +1367,8 @@ class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
         # The voice says nothing at all: it is asked for its hello, and only later for an answer.
         with (unittest.mock.patch.multiple('phone_menu', LISTEN_FIRST_QUIET=0.6, HELLO_LATE=0.8),
               unittest.mock.patch.multiple('phone_reply', ANSWER_DUE_SECONDS=0.5, TURN_CHECK_AHEAD=0.2,
-                                           WORDS_LAG=0.05)):
+                                           WORDS_LAG=0.05, ANSWER_UNSURE_SECONDS=1.0,
+                                           STILL_TALKING_SECONDS=1.0)):
             record, session, ws, live, task = await self.talked_over()
             await asyncio.sleep(0.2)
             self.stops(ws)
@@ -1381,7 +1382,8 @@ class TalkedOverHelloTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_new_hello_is_the_answer_to_who_talked_over_the_old_one(self):
         with unittest.mock.patch.multiple('phone_reply', ANSWER_DUE_SECONDS=0.5, TURN_CHECK_AHEAD=0.2,
-                                          WORDS_LAG=0.05):
+                                          WORDS_LAG=0.05, ANSWER_UNSURE_SECONDS=1.0,
+                                          STILL_TALKING_SECONDS=1.0):
             record, session, ws, live, task = await self.talked_over()
             self.stops(ws)
             self.hears(live, 'Bella Napoli, hello?', 'person')

@@ -574,6 +574,7 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
         self.last_output_at = None
         self._other_spoke_at = None
         self._speech_out_at = None  # when GPT-Live last sent speech (not its streamed silence)
+        self._words_out_at = None  # and a word of what it says, which comes a moment before
         self._yield_watch = None
         self._hangup_yields = 0
         self.stats = {'interruptionsFollowed': 0, 'talkedOver': 0, 'hangupsYielded': 0}
@@ -1271,6 +1272,8 @@ class PhoneSession(MenuMixin, HoldMixin, OwnerLegMixin, ReplyMixin, GoodbyeMixin
             self._hold_back(event)
             return
         delta = event.get('delta') or ''
+        if source == 'agent' and any(letter.isalnum() for letter in delta):
+            self._words_out_at = now  # its turn has begun (phone_reply.py); a late full stop is no word
         if source == 'agent' and self._telling:
             for request_id in self._telling:  # an answer waiting for a pause: was it said?
                 self._telling[request_id] += delta

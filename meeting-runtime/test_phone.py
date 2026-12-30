@@ -1703,6 +1703,28 @@ class TwilioTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await configure_inbound(Unconfigured, log=lambda *a, **k: logs.append(a[0])))
         self.assertIn('not configured', logs[-1])
 
+        # An address Cloudflare has not published yet is waited for, and the log says so once.
+        import daemon_main
+        from tunnel import TunnelPending
+        waits = [TunnelPending(45), TunnelPending(120)]
+
+        class Slow(Service):
+            class public_url:
+                @staticmethod
+                async def get():
+                    if waits:
+                        raise waits.pop(0)
+                    return PUBLIC
+        requests.clear()
+        logs.clear()
+        with mock.patch.object(daemon_main, 'INBOUND_RETRY_SECONDS', 0):
+            self.assertTrue(await configure_inbound(
+                Slow, twilio_factory=lambda creds: TwilioClient(creds['accountSid'], creds['authToken'],
+                                                                request=request),
+                log=lambda *args, **kwargs: logs.append(args[0])))
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(['waiting for the phone tunnel' in line for line in logs], [True, False])
+
 
 class TunnelTests(unittest.IsolatedAsyncioTestCase):
     def test_configured_url(self):
@@ -1778,7 +1800,7 @@ class TunnelTests(unittest.IsolatedAsyncioTestCase):
                      b'INF Registered tunnel connection connIndex=0\n']
 
         async def unreachable(url, timeout, problems=None):
-            problems.append('ClientConnectorDNSError')
+            problems.append('HTTP 530')
             return False
         logged = []
         spawned.clear()
@@ -1788,7 +1810,7 @@ class TunnelTests(unittest.IsolatedAsyncioTestCase):
         # It tries a fresh tunnel once more, and says why neither worked.
         self.assertEqual(len(spawned), 2)
         self.assertEqual(len(logged), 2)
-        self.assertIn('ClientConnectorDNSError', str(caught.exception))
+        self.assertIn('HTTP 530', str(caught.exception))
         docker = PublicUrl(lambda: {}, 8766, spawn=spawn, probe=probe,
                            which=lambda name: '/usr/bin/docker' if name == 'docker' else None)
         self.assertEqual(docker.command()[:4], ['docker', 'run', '--rm', '--network'])

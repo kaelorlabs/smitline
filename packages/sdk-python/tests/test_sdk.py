@@ -1,6 +1,8 @@
+import asyncio
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -87,6 +89,30 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             'reply_to_request', 'save_call_note', 'start_call', 'transfer_call', 'update_contact',
             'update_do_not_call', 'update_profile', 'wait_for_call',
         ])
+
+    async def test_calls_do_not_block_the_event_loop(self):
+        def request(method, path, body=None, token=None):
+            time.sleep(0.2)
+            return {'id': 'call-0123456789abcdef', 'channel': 'phone', 'status': 'queued', 'brief': body}
+
+        client = Smitline(transport=LoopbackTransport(request=request, read_auth=lambda: 't',
+                                                       is_port_open=lambda: True, autostart=False))
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(tick())
+        try:
+            await client.start_call({'channel': 'phone', 'to': '+15551234567', 'objective': 'Book a table'})
+        finally:
+            ticker.cancel()
+
+        # A transport call that sleeps on the loop's own thread leaves the loop no chance to tick.
+        self.assertGreater(ticks, 5)
 
     async def test_how_to_reads_the_topic_and_the_app_asking(self):
         seen = []

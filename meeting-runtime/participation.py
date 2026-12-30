@@ -21,6 +21,16 @@ INTERRUPT_SETTLE = 0.35
 # control that was not there yet, or a slow machine, must not leave Smitline silent for the meeting.
 OPEN_AGAIN_SECONDS = 5.0
 OPEN_TRIES = 12
+# A mute someone in the meeting asked Smitline for (mute_self): what it is saying gets this long to
+# be heard first, MUTE_SETTLE of it for a reply that is only starting; then the meeting gets
+# MUTE_SHOWS seconds to show the microphone closed.
+MUTE_SPEECH_TIMEOUT = 10.0
+MUTE_SETTLE = 0.5
+MUTE_SHOWS = 2.0
+# Told that it is muted, the voice may say so, to nobody: what it starts to say within this many
+# seconds of the mute is not an answer to anyone, whoever is talking in the meeting meanwhile.
+MUTE_ACK_SECONDS = 5.0
+HOST_MUTE_ERROR = 'The meeting microphone was muted. Smitline will not override it.'
 
 
 def _waiting(queue):
@@ -59,6 +69,16 @@ class Participation:
         # Tries to open the microphone so far, and when the next one is due: None once it was open
         # (a mute after that is the host's, and stays) or when they are used up.
         self._open_tries, self._open_again_at = 0, None
+        # Smitline closed the microphone itself because someone in the meeting asked (mute_self).
+        # Only this mute is its own to undo; a host's or a participant's never is.
+        self.self_muted = False
+        self.mute_speech_timeout, self.mute_settle = MUTE_SPEECH_TIMEOUT, MUTE_SETTLE
+        self.mute_shows, self.mute_ack_seconds = MUTE_SHOWS, MUTE_ACK_SECONDS
+        self._switch = asyncio.Lock()  # one mute or unmute of its own at a time
+        self._switching = False  # its own press is on its way: the page's change is not a host's
+        self._spoken_to = False  # someone in the meeting has spoken since it muted itself
+        self._ack_until = None  # until when the next thing the voice says is about the mute
+        self._dropped_at = float('-inf')  # when speech was last dropped because it is muted
         self.interrupt_settle = INTERRUPT_SETTLE
         self._their_words = None  # [start_ms, end_ms] of what someone in the meeting says now
         self._interrupt_check = None
@@ -100,11 +120,20 @@ class Participation:
     def _arm_platform_microphone(self):
         self.platform_ready = True
         self._open_again_at = None
+        self.self_muted = False
         self.state['microphoneState'] = 'open'
+        if self.state.get('floorState') == 'platform_muted':
+            self.state['floorState'] = 'listening'
         self.state.pop('error', None)
         self.state.pop('microphoneUnavailable', None)
+        self.state.pop('microphoneMutedBy', None)
+
+    def _event(self, kind, **details):
+        if self.record is not None:
+            self.record.event(kind, **details)
 
     async def _open_platform_microphone(self):
+        """Open the meeting's microphone. Returns None once it is open, else what went wrong."""
         try:
             await self.adapter.unmute()
             if await self.adapter.get_microphone_state() != 'open':
@@ -112,6 +141,7 @@ class Participation:
             self._arm_platform_microphone()
             if self._open_tries and self.record is not None:
                 self.record.event('microphone_opened', tries=self._open_tries + 1)
+            return None
         except Exception as error:
             self.platform_ready = False
             self._open_tries += 1
@@ -128,14 +158,34 @@ class Participation:
             self.state['error'] = 'Microphone unavailable. Check the meeting microphone permissions.'
             if self.on_presence:
                 self.on_presence()
+            return error
+
+    def _closed_by_the_meeting(self, actual):
+        """The microphone was open and the meeting no longer shows it so, and Smitline did not close
+        it: a host or a participant did. It stays closed."""
+        self.platform_ready = False
+        self.state.update(muted=True, microphoneState=actual, floorState='platform_muted')
+        self.state['error'] = HOST_MUTE_ERROR
+        if actual in ('muted', 'blocked'):
+            self.state['microphoneMutedBy'] = 'host'
+            self._event('microphone_muted', by='host')
+        if self.on_presence:
+            self.on_presence()
 
     async def platform_microphone_changed(self, actual):
         """Respect a host mute. Resume playback only after the operator unmutes. A microphone that
-        never opened was not muted by anyone: it is tried again."""
+        never opened was not muted by anyone: it is tried again. One that Smitline muted itself
+        (mute_self) is no host mute: it stays as it is until Smitline opens it again, the host asks
+        it to unmute, or the meeting shows it open."""
+        if self._switching:
+            return False  # its own press is on its way; mute_self or unmute_self reads the outcome
         if actual == 'open':
             if self.platform_ready:
                 return False
+            own = self.self_muted
             self._arm_platform_microphone()
+            if own:
+                self._event('microphone_unmuted', by='meeting')
             if self.on_presence:
                 self.on_presence()
             return True
@@ -152,11 +202,119 @@ class Participation:
         async with self.lock:
             self._discard_pending()
             await self.gate.set_muted(True)
-            self.state.update(muted=True, microphoneState=actual, floorState='platform_muted')
-        self.state['error'] = 'The meeting microphone was muted. Smitline will not override it.'
-        if self.on_presence:
-            self.on_presence()
+        self._closed_by_the_meeting(actual)
         return True
+
+    async def _shows(self, *states, seconds):
+        """The meeting shows the microphone in one of these states within `seconds`."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        while True:
+            with contextlib.suppress(Exception):
+                if await self.adapter.get_microphone_state() in states:
+                    return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(.1)
+
+    def _not_its_own(self):
+        """Why a closed microphone is not Smitline's to change: the host's, or it never opened."""
+        return 'unavailable' if self.state.get('microphoneUnavailable') else 'muted_by_host'
+
+    async def mute_self(self, *, told=True):
+        """Mute the meeting's microphone because someone in the meeting asked Smitline to.
+
+        What it is saying is heard first. Returns 'muted' once the meeting shows the microphone
+        closed; 'already_muted' when Smitline had muted it before; 'muted_by_host' or 'unavailable'
+        when it is closed and not by Smitline (nothing changes, and that mute stays the host's);
+        'failed' when the meeting still shows it open. `told`: the voice is told the outcome (a
+        tool result), so what it says next is about the mute."""
+        async with self._switch:
+            if self.self_muted:
+                self._muted_from_now(told)
+                return 'already_muted'
+            await self.finish_speaking(self.mute_speech_timeout, settle=self.mute_settle)
+            async with self.lock:
+                if not self.platform_ready:  # a host's mute, perhaps of a moment ago, or never open
+                    return self._not_its_own()
+                self._switching = True
+                try:
+                    with contextlib.suppress(Exception):
+                        await self.adapter.mute()
+                    closed = await self._shows('muted', 'blocked', seconds=self.mute_shows)
+                finally:
+                    self._switching = False
+                if not closed:
+                    self._event('microphone_mute_failed')
+                    return 'failed'
+                self.platform_ready = False
+                self.self_muted = True
+                self._muted_from_now(told)
+                self._discard_pending()
+                await self.gate.set_muted(True)
+                self.state.update(muted=True, microphoneState='muted', microphoneMutedBy='self',
+                                  floorState='platform_muted')
+                self.state.pop('error', None)
+            self._event('microphone_muted', by='self')
+            if self.on_presence:
+                self.on_presence()
+            return 'muted'
+
+    def _muted_from_now(self, told):
+        """The mute starts (again) now: nobody has spoken since, and what a voice that is told of
+        it says next is about the mute."""
+        self._spoken_to = False
+        self._ack_until = self.clock() + self.mute_ack_seconds if told else None
+        self._dropped_at = float('-inf')
+
+    async def unmute_self(self):
+        """Open the microphone again because someone in the meeting asked Smitline to. Only a mute
+        of its own is undone: 'open' once the meeting shows it open, 'already_open', 'muted_by_host'
+        or 'unavailable' when the mute is not Smitline's (nothing is pressed), 'not_allowed' when
+        the host lets nobody unmute, and 'failed'."""
+        async with self._switch:
+            async with self.lock:
+                return await self._unmute_self('asked')
+
+    async def _unmute_self(self, why):
+        """With the lock held. `why`: 'asked', or 'spoken_to' when it opens to answer someone."""
+        if self.platform_ready:
+            return 'already_open'
+        if not self.self_muted:
+            return self._not_its_own()
+        self._open_tries = 0
+        self._switching = True
+        try:
+            error = await self._open_platform_microphone()
+        finally:
+            self._switching = False
+        if error is None:
+            self._event('microphone_unmuted', by='self', why=why)
+            if self.on_presence:
+                self.on_presence()
+            return 'open'
+        # It asked for an open microphone and did not get one: from here on this is the microphone
+        # that does not open (tried again, or waiting for the host to ask), not a mute of its own.
+        self.self_muted = False
+        self.state.pop('microphoneMutedBy', None)
+        return 'not_allowed' if isinstance(error, UnmuteNotAllowed) else 'failed'
+
+    async def _opens_to_answer(self, audible):
+        """With the lock held, for a piece of the voice's audio while Smitline has muted itself: True
+        once the microphone is open for it. Like a person who unmutes to answer, it opens when the
+        voice speaks after someone in the meeting has; the piece waits here meanwhile, and what
+        follows it waits in the queue, so nothing of the answer is lost. What the voice says before
+        anyone has spoken, and what it says about the mute right after it, is dropped, to its end."""
+        if not audible:
+            return False
+        now = self.clock()
+        about_the_mute = self._ack_until is not None and now <= self._ack_until
+        if not self._spoken_to or about_the_mute or now - self._dropped_at <= self.quiet_seconds:
+            self._ack_until = None  # one thing said about the mute, and it ends with a pause
+            self._dropped_at = now
+            return False
+        await self._unmute_self('spoken_to')
+        return self.platform_ready
 
     async def accept_host_unmute(self, actual):
         """Unmute only when the host explicitly asks, e.g. Zoom's "Ask to unmute" dialog."""
@@ -248,6 +406,8 @@ class Participation:
         INTERRUPT_MIN_QUEUED seconds to say, it is checked INTERRUPT_SETTLE seconds later; if it
         has said nothing new, it stopped for them, and the rest is dropped (drop_unsaid). A short
         "mhm" does not stop it, and neither does talk it carries on over."""
+        if self.self_muted:
+            self._spoken_to = True
         words = self._their_words
         if words is None:
             words = self._their_words = [start_ms, end_ms]
@@ -315,6 +475,9 @@ class Participation:
                     continue
                 try:
                     async with self.lock:
+                        if self.self_muted and not await self._opens_to_answer(audible):
+                            self.state['discarded_audio_bytes'] += len(data)
+                            continue
                         actual = await self.adapter.get_microphone_state()
                         if actual == 'open' and not self.platform_ready:
                             self._arm_platform_microphone()
@@ -322,12 +485,8 @@ class Participation:
                             self.state['discarded_audio_bytes'] += len(data)
                             continue
                         if actual != 'open':
-                            self.platform_ready = False
                             self.state['discarded_audio_bytes'] += len(data)
-                            self.state.update(muted=True, microphoneState=actual, floorState='platform_muted')
-                            self.state['error'] = 'The meeting microphone was muted. Smitline will not override it.'
-                            if self.on_presence:
-                                self.on_presence()
+                            self._closed_by_the_meeting(actual)
                             continue
                         if self.gate.muted:
                             await self.gate.set_muted(False)

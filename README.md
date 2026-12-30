@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  Don't want to run it yourself? Connect your agent to <a href="https://smitline.com"><b>Smitline Cloud</b></a>, the hosted version by Kaelor Labs, at <code>https://app.smitline.com/mcp</code>. It's in private beta: <a href="https://smitline.com/early-access">ask for early access</a>.
+  Don't want to run it yourself? Connect your agent to <a href="https://smitline.com"><b>Smitline Cloud</b></a>, the hosted version by Kaelor Labs, at <code>https://app.smitline.com/mcp</code>. <a href="https://app.smitline.com/signin?new=1">Create an account</a>.
 </p>
 
 <p align="center">

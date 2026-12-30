@@ -3,7 +3,7 @@
 Smitline is listed so agents and developers can find it. Where a directory shows a display name, it is **Smitline: AI Phone Calls & Meetings**. Listings offer two ways to use it:
 
 - **Self-hosted:** the `smitline` container serves MCP over Streamable HTTP at `http://127.0.0.1:8095/mcp` with a bearer token (`docker exec smitline smitline setup register --json` prints it). Your keys stay in your container.
-- **Smitline Cloud:** the hosted version by Kaelor Labs, at `https://app.smitline.com/mcp`. Clients sign in with OAuth, and there is nothing to install. It is in private beta: without an invite, sign-in leads to the [early access](https://smitline.com/early-access) page.
+- **Smitline Cloud:** the hosted version by Kaelor Labs, at `https://app.smitline.com/mcp`. Clients sign in with OAuth, and there is nothing to install. Anyone in the US or Canada can create an account.
 
 | Directory | Listing | How it gets there |
 | --- | --- | --- |
