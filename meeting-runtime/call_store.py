@@ -84,6 +84,7 @@ class CallStore:
         self.clock = clock
         self._lock = threading.RLock()
         self._sequences = {}  # call id -> (size of events.jsonl, its number of lines)
+        self._owners = {}  # call id -> its owner, as list() last read them
 
     def now(self):
         return utcnow_iso(self.clock)
@@ -141,17 +142,30 @@ class CallStore:
             return dict(record, version=record['version'] + self.sequence(call_id))
 
     def list(self, *, owner=None, limit=20):
-        records = []
-        for entry in self.root.iterdir():
-            if not CALL_ID.fullmatch(entry.name):
+        """The calls, newest first: all of them, or one owner's.
+
+        A call keeps the owner it was created with, so the store remembers it. The folder is
+        looked at every time, so calls the other call server of this data folder (servers.py)
+        adds, and calls deleted from it, are never missed. A record that cannot be read, such as
+        one still being written, is tried again the next time.
+        """
+        known, owners, records = self._owners, {}, []
+        for call_id in os.listdir(self.root):
+            if call_id in known:
+                owners[call_id] = known[call_id]
+                if owner is not None and owners[call_id] != owner:
+                    continue
+            elif not CALL_ID.fullmatch(call_id):
                 continue
             try:
-                record = self.get(entry.name)
+                record = self.get(call_id)
             except (CallNotFound, ValueError):
                 continue
-            if owner is not None and record.get('owner') != owner:
+            owners[call_id] = record.get('owner')
+            if owner is not None and owners[call_id] != owner:
                 continue
             records.append(record)
+        self._owners = owners  # without the calls that are gone
         records.sort(key=lambda item: item.get('createdAt') or '', reverse=True)
         return records[:limit]
 

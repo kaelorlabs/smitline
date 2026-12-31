@@ -2,6 +2,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -192,6 +194,133 @@ class StoreTests(unittest.TestCase):
     def test_refuses_secret_fields(self):
         with self.assertRaises(ValueError):
             self.store.create(self.record(authToken='x'))
+
+
+OPENED = None  # while a list: the paths this process opens, whichever way it opens them
+
+
+def _note_opened(event, args):
+    if OPENED is not None and event == 'open':
+        OPENED.append(str(args[0]))
+
+
+sys.addaudithook(_note_opened)  # cannot be taken off again, so it does nothing while OPENED is None
+
+
+class ListTests(unittest.TestCase):
+    """Each owner's list has all of its calls, whatever wrote or deleted them."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'calls'
+        self.store = CallStore(self.root)
+        self.made = 0
+
+    def call(self, owner, store=None, **fields):
+        """A call of the owner's, each created a minute after the one before."""
+        self.made += 1
+        record = {'id': new_call_id(), 'owner': owner, 'channel': 'phone', 'status': 'completed',
+                  'brief': phone_brief(), 'createdAt': f'2026-09-28T10:{self.made:02d}:00Z', **fields}
+        (store or self.store).create(record)
+        return record['id']
+
+    def ids(self, store=None, **which):
+        return [record['id'] for record in (store or self.store).list(**{'limit': None, **which})]
+
+    def opened(self, action):
+        """The ids of the calls whose files the action opened."""
+        global OPENED
+        OPENED = []
+        try:
+            action()
+            return {part for path in OPENED for part in Path(path).parts if part.startswith('call-')}
+        finally:
+            OPENED = None
+
+    def test_many_owners_each_get_their_own_calls_newest_first(self):
+        owners = [f'acct_{number}' for number in range(12)]
+        calls = {owner: [] for owner in owners}
+        for _ in range(4):
+            for owner in owners:
+                calls[owner].insert(0, self.call(owner))
+        for _ in range(2):
+            for owner in owners:
+                self.assertEqual(self.ids(owner=owner), calls[owner])
+                self.assertEqual(self.ids(owner=owner, limit=2), calls[owner][:2])
+            self.assertEqual(len(self.ids()), 48)
+            self.assertEqual(self.ids(owner='acct_nobody'), [])
+        call_id = calls['acct_3'][0]
+        self.store.append_event(call_id, 'call.transcript', speaker='other', text='Hello?')
+        self.store.update(call_id, status='failed')
+        self.assertEqual(self.store.list(owner='acct_3')[0], self.store.get(call_id))
+
+    def test_a_list_reads_its_owners_calls(self):
+        mine = {self.call('acct_a') for _ in range(3)}
+        for number in range(20):
+            self.call(f'acct_{number}')
+        self.store.list()  # as a daemon does when it starts (CallService.reconcile)
+        self.assertEqual(self.opened(lambda: self.ids(owner='acct_a')), mine)
+        self.assertEqual(self.opened(lambda: self.ids(owner='acct_nobody')), set())
+        # A new call is read once, to learn whose it is.
+        new = self.call('acct_b')
+        self.assertEqual(self.opened(lambda: self.ids(owner='acct_a')), mine | {new})
+        self.assertEqual(self.opened(lambda: self.ids(owner='acct_a')), mine)
+
+    def test_two_stores_on_one_folder(self):
+        other = CallStore(self.root)  # the other call server's (servers.py)
+        first = self.call('acct_a')
+        self.assertEqual((self.ids(owner='acct_a'), self.ids(other, owner='acct_a')), ([first], [first]))
+        second = self.call('acct_a', store=other)
+        self.call('acct_b', store=other)
+        self.assertEqual(self.ids(owner='acct_a'), [second, first])
+        other.update(first, status='failed', carryNote={'text': 'Closed on Mondays.'})
+        other.append_event(first, 'call.status', status='failed')
+        self.assertEqual(self.store.list(owner='acct_a'), other.list(owner='acct_a'))
+        self.assertEqual(self.store.list(owner='acct_a')[1]['carryNote'], {'text': 'Closed on Mondays.'})
+        shutil.rmtree(self.root / second)
+        self.assertEqual((self.ids(owner='acct_a'), self.ids(other, owner='acct_a')), ([first], [first]))
+
+    def test_what_a_store_remembers_is_only_a_shortcut(self):
+        mine, theirs = self.call('acct_a'), self.call('acct_b')
+        self.assertEqual(self.ids(owner='acct_a'), [mine])
+        for remembered in ({}, {theirs: 'acct_b'}, {'call-0000000000000000': 'acct_a'}):
+            self.store._owners = remembered
+            self.assertEqual(self.ids(owner='acct_a'), [mine])
+        self.assertEqual(set(self.store._owners), {mine, theirs})
+        # A call an older release wrote, or a person copied in, is found like any other.
+        copied = new_call_id()
+        shutil.copytree(self.root / mine, self.root / copied)
+        path = self.root / copied / 'call.json'
+        path.write_text(path.read_text().replace(mine, copied))
+        self.assertEqual(set(self.ids(owner='acct_a')), {mine, copied})
+
+    def test_a_call_that_cannot_be_read_yet_is_tried_again(self):
+        mine, broken = self.call('acct_a'), self.call('acct_a')
+        path = self.root / broken / 'call.json'
+        whole = path.read_text()
+        path.write_text(whole[:40])
+        written = new_call_id()  # the other server is creating it: its folder is there first
+        (self.root / written).mkdir()
+        self.assertEqual(self.ids(owner='acct_a'), [mine])
+        path.write_text(whole)
+        (self.root / written / 'call.json').write_text(whole.replace(broken, written))
+        self.assertEqual(self.ids(owner='acct_a'), [broken, mine])
+        (self.root / written / 'events.jsonl').touch()
+        self.assertEqual(set(self.ids(owner='acct_a')), {broken, written, mine})
+        path.write_text('{')  # damaged after it was listed: left out, and the others stay
+        self.assertEqual(set(self.ids(owner='acct_a')), {written, mine})
+
+    def test_nothing_is_left_of_an_owner_whose_calls_are_deleted(self):
+        gone = [self.call('acct_gone') for _ in range(3)]
+        kept = self.call('acct_kept')
+        self.assertEqual(len(self.ids(owner='acct_gone')), 3)
+        for call_id in gone:  # as a hosted service's hooks delete an account's calls: the folders
+            shutil.rmtree(self.root / call_id)
+        self.assertEqual(self.ids(owner='acct_gone'), [])
+        self.assertEqual((self.ids(owner='acct_kept'), self.ids()), ([kept], [kept]))
+        self.assertEqual(self.store._owners, {kept: 'acct_kept'})
+        self.assertEqual({path.name for path in self.root.rglob('*')}, {kept, 'call.json', 'events.jsonl'})
 
 
 class NoConversationTests(unittest.TestCase):
