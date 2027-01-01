@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.27 — 2027-01-01
 
 - **Faster call lists with several owners.** A daemon that serves more than one [owner](docs/calls.md#owners) lists each one's calls faster. Answers and files are the same. An installation with one owner sees no difference.
 
