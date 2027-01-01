@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Faster call lists with several owners.** A daemon that serves more than one [owner](docs/calls.md#owners) lists each one's calls faster. Answers and files are the same. An installation with one owner sees no difference.
+
 ## 0.3.26 — 2026-12-29
 
 - **The voice is left to answer by itself.** When a person had finished talking and the voice had made no sound for 2 seconds, Smitline told it to answer, or to say it had not caught that and ask its question again. The voice often takes a little longer than that, so on a real call the note reached a voice that was just starting to answer clear words: it said it had not caught them and asked its question again, twice. The note is now only a net under a voice that would stay silent. It comes after 5 seconds without a word or a sound from the voice, and never once the voice has started (the first word of its transcript counts, a moment before its sound). It is one plain line, that they have finished talking and are waiting for a reply, with nothing about what to say. And it goes as silent context instead of an instruction, which can interrupt speech in progress. In simulated calls with the real voice the old note came on 6 of 18 turns, twice just after the voice had begun, and five of those six replies said it had not caught what was said, one of them to plainly clear words. The new note came on 3 of 19 turns, each time to a voice that was silent, which then answered in its own words about a second later. A person waits about 7 seconds there: the old note had the voice talking after about 4, and with no note at all it is 13 or more.
