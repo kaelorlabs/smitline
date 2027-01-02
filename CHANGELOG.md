@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **One owner can have its own number of meetings at once.** `SMITLINE_MAX_MEETINGS_PER_OWNER` is now also read per owner, through the hooks' `settings(owner)`, so a deployment that serves accounts can let one of them run more meetings than the others. The installation's value stays the default, and `SMITLINE_MAX_MEETINGS` still caps all of them together.
+
 ## 0.3.27 — 2027-01-01
 
 - **Faster call lists with several owners.** A daemon that serves more than one [owner](docs/calls.md#owners) lists each one's calls faster. Answers and files are the same. An installation with one owner sees no difference.
