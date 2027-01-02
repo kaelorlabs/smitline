@@ -285,6 +285,32 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         await self.pool.start(session(id='mtg-local00000001'))
         self.assertEqual(len(self.launchers), 3)
 
+    async def test_an_owner_with_its_own_cap(self):
+        self.pool = self.make_pool(max_meetings=4, per_owner=1)
+        self.pool.owner_cap = {'acct_a': '2', 'acct_b': ''}.get
+        await self.pool.start(owned('mtg-owner0000000a', 'acct_a'))
+        self.assertIsNone(self.pool.capacity_problem('acct_a'))
+        await self.pool.start(owned('mtg-owner0000000b', 'acct_a'))
+        with self.assertRaises(DaemonError) as raised:
+            await self.pool.start(owned('mtg-owner0000000c', 'acct_a'))
+        self.assertEqual((raised.exception.code, raised.exception.message),
+                         ('owner_capacity_exceeded', 'this owner already has 2 meetings running'))
+        # An owner with none of its own keeps the installation's.
+        await self.pool.start(owned('mtg-owner0000000d', 'acct_b'))
+        self.assertEqual(self.pool.capacity_problem('acct_b')[1], 'owner_capacity_exceeded')
+        # Its own cap never goes past the pool's size.
+        self.pool.owner_cap = lambda owner: '9'
+        await self.pool.start(owned('mtg-owner0000000e', 'acct_b'))
+        self.assertEqual(self.pool.capacity_problem('acct_a')[1], 'capacity_exceeded')
+
+    async def test_a_mistaken_cap_of_its_own_never_lifts_the_installation_s(self):
+        self.pool = self.make_pool(max_meetings=4, per_owner=1)
+        await self.pool.start(owned('mtg-owner0000000a', 'acct_a'))
+        for mistake in ('0', '-3', 'many', '2.5', '\u0665'):
+            with self.subTest(mistake=mistake), self.assertLogs('smitline.meetings', 'WARNING'):
+                self.pool.owner_cap = lambda owner, value=mistake: value
+                self.assertEqual(self.pool.capacity_problem('acct_a')[1], 'owner_capacity_exceeded')
+
     async def test_no_free_ports(self):
         self.busy = set(range(18100, 18110))
         with self.assertRaises(DaemonError) as raised:

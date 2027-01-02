@@ -1114,6 +1114,24 @@ def pool_settings(environ=None):
             'ports': (low, high)}
 
 
+def owner_meeting_cap(pool, owner):
+    """How many meetings `owner` may run at once: its own SMITLINE_MAX_MEETINGS_PER_OWNER, from
+    settings(owner) through the pool's owner_cap, else the installation's (per_owner). None: only
+    the pool's size. An own value that is not a whole number from 1 up is logged and ignored, so a
+    mistake in one owner's settings never lifts the installation's cap."""
+    if owner == 'local':
+        return None
+    own = pool.owner_cap(owner) if pool.owner_cap is not None else None
+    text = '' if own is None else str(own).strip()
+    if not text:
+        return pool.per_owner
+    if text.isascii() and text.isdigit() and int(text) >= 1:
+        return int(text)
+    log.warning('SMITLINE_MAX_MEETINGS_PER_OWNER of %s is not a whole number of meetings; '
+                'using the installation\'s', owner)
+    return pool.per_owner
+
+
 def port_is_free(port):
     import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -1184,6 +1202,8 @@ class MeetingPool:
         self.max_meetings = max_meetings
         # A cap for each owner other than the local one; None: only the pool's size.
         self.per_owner = per_owner
+        # owner -> that owner's own cap, or None for per_owner (owner_meeting_cap).
+        self.owner_cap = None
         self.ports = tuple(ports)
         self.poll_interval = poll_interval
         self.start_timeout = start_timeout
@@ -1344,8 +1364,9 @@ class MeetingPool:
         owners = [item['owner'] for item in self._meetings.values()] + list(self.elsewhere().values())
         if len(owners) >= self.max_meetings:
             return 409, 'capacity_exceeded', f'all {self.max_meetings} meeting agents are busy'
-        if owner != 'local' and self.per_owner is not None and owners.count(owner) >= self.per_owner:
-            return 409, 'owner_capacity_exceeded', f'this owner already has {self.per_owner} meetings running'
+        cap = owner_meeting_cap(self, owner)
+        if cap is not None and owners.count(owner) >= cap:
+            return 409, 'owner_capacity_exceeded', f'this owner already has {cap} meetings running'
         return None
 
     def capacity_problem(self, owner):
@@ -1667,6 +1688,16 @@ class MeetingRouter:
         for pool in self.pools:
             pool.owner_environment = value
 
+    @property
+    def owner_cap(self):
+        return self.local.owner_cap
+
+    @owner_cap.setter
+    def owner_cap(self, value):
+        # Both pools count their own meetings again when one starts.
+        for pool in self.pools:
+            pool.owner_cap = value
+
     def bind_daemon(self, daemon):
         self.daemon = daemon
         for pool in self.pools:
@@ -1713,9 +1744,9 @@ class MeetingRouter:
     def _count_problem(self, owner, owners):
         if len(owners) >= self.max_meetings:
             return 409, 'capacity_exceeded', f'all {self.max_meetings} meeting agents are busy'
-        if owner != 'local' and self.per_owner is not None and sum(
-                1 for item in owners.values() if item == owner) >= self.per_owner:
-            return 409, 'owner_capacity_exceeded', f'this owner already has {self.per_owner} meetings running'
+        cap = owner_meeting_cap(self, owner)
+        if cap is not None and sum(1 for item in owners.values() if item == owner) >= cap:
+            return 409, 'owner_capacity_exceeded', f'this owner already has {cap} meetings running'
         return None
 
     def capacity_problem(self, owner):

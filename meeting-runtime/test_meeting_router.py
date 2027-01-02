@@ -178,6 +178,17 @@ class CapacityTests(RouterCase):
         self.assertEqual(self.provider.machines, {})
         await self.started(meeting('mtg-zoom000000002', 'acct_b'))  # another account still may
 
+    async def test_an_account_with_its_own_cap_whatever_the_platform(self):
+        self.router.owner_cap = {'acct_a': '2'}.get
+        await self.started(meeting('mtg-zoom000000001', 'acct_a'))
+        await self.started(meeting('mtg-zoom000000002', 'acct_a'))   # both on machines of their own
+        self.assertEqual(self.router.capacity_problem('acct_a')[:2], (409, 'owner_capacity_exceeded'))
+        with self.assertRaises(DaemonError) as caught:
+            await self.started(meeting('mtg-room000000001', 'acct_a', 'daily'))
+        self.assertEqual(caught.exception.code, 'owner_capacity_exceeded')
+        await self.started(meeting('mtg-zoom000000003', 'acct_b'))
+        self.assertEqual(self.router.capacity_problem('acct_b')[1], 'owner_capacity_exceeded')
+
     async def test_meetings_that_start_together_never_pass_the_limit(self):
         self.router = self.make_router(max_meetings=2, per_owner=None)
         self.provider.boot.clear()  # every machine is still booting while the others ask

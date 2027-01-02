@@ -207,7 +207,7 @@ def build_app(args):
         host = require_loopback_bind(args.host)
     runtime_root = Path(args.runtime_root or (project_root / 'meeting-runtime')).resolve()
     # Its name first: a second daemon under it stops here, before it changed anything.
-    from call_hooks import read_env_file
+    from call_hooks import owner_settings, read_env_file
     from servers import Servers, server_name
     servers = Servers(control_root(project_root) / 'servers',
                       server_name({**read_env_file(project_root / '.env'), **os.environ}))
@@ -240,6 +240,8 @@ def build_app(args):
     environment = single_meeting_environment if supervisor.local_only else pool_meeting_environment
     supervisor.owner_environment = lambda owner: environment(
         app.call_service.hooks, owner, project_root / '.env.meeting')
+    supervisor.owner_cap = lambda owner: owner_settings(app.call_service.hooks, owner).get(
+        'SMITLINE_MAX_MEETINGS_PER_OWNER')
     attach_phone_gateway(app, app.call_service)
     app.meeting_supervisor = supervisor
     app.auth_token_path = token_path
